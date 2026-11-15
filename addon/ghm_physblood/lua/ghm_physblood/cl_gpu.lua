@@ -353,6 +353,11 @@ function GPU.TileOrigin(index)
 	return (index % per) * GPU.TILE, math.floor(index / per) * GPU.TILE
 end
 
+-- (1.26.12) "Thick pools" (ghmpb_thick_pools, Look tab): world blood holds 1.8x the surface pinning of the Thickness setting
+-- before it spreads - pools stand deeper and rounder, so the dark deep middle of the pool shader shows - and the film relief
+-- of world blood is 1.5x (raised rims). Bodies are not changed
+G.THICK_POOLS_PIN, G.THICK_POOLS_RELIEF = 1.8, 1.5
+function G.ThickPools() return G.cv.thickpools ~= nil and G.cv.thickpools:GetBool() end
 function GPU.SimParams(mat, sf, size, dt, mask, voidFlag, ox, oy, hf, parity, water, el, soakK, fed)
 	local tauInv = G.DryMult(sf) / G.DryTime()
 	local thick = G.cv.thickness:GetFloat()
@@ -369,6 +374,7 @@ function GPU.SimParams(mat, sf, size, dt, mask, voidFlag, ox, oy, hf, parity, wa
 	end
 	local world = hf and hf[1] == 1
 	local floorFlow = world and (hf[4] or 0) > 300
+	if world and G.ThickPools() then thick = math.min(thick * G.THICK_POOLS_PIN, 4.5) end   -- (1.26.12)
 	-- (1.26.9d) a pool a bleeding body is still feeding (fed 1 -> 0 over 6 s after the last inflow): the fresh blood flowing in
 	-- keeps the edge moving - it grips the floor less and runs a little thinner, so the pool keeps pushing out in lobes and fills
 	-- the gaps while the body bleeds, and settles once the bleeding stops

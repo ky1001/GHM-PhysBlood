@@ -2398,7 +2398,7 @@ local gPrev = {}
 local function DrawGlobals()
 	local cv = G.cv
 	local fpos, fdir = G.Light.Flashlight()
-	local g1, g2, g3, g4 = 0, 0, cv.normaldepth:GetFloat(), G.BloodAbsorb()
+	local g1, g2, g3, g4 = 0, 0, cv.normaldepth:GetFloat() * (G.ThickPools() and G.THICK_POOLS_RELIEF or 1), G.BloodAbsorb()
 	local g5, g6, g7, g8 = cv.smooth:GetInt(), cv.dbgview:GetInt(), cv.reflect:GetFloat(), G.BloodHue()
 	local g9, g10, g11 = cv.colDry:GetFloat(), cv.matlook:GetBool(), cv.poollook:GetFloat()
 	if fpos or g1 ~= gPrev[1] or g2 ~= gPrev[2] or g3 ~= gPrev[3] or g4 ~= gPrev[4] or g5 ~= gPrev[5] or g6 ~= gPrev[6]
@@ -2515,7 +2515,7 @@ function S.DrawOverlays()
 	local sw, sh = G.ViewSize()
 	local now = CurTime()
 	SetEye(EyePos(), EyeAngles():Forward())
-	local normalDepth = G.cv.normaldepth:GetFloat()
+	local normalDepth = G.cv.normaldepth:GetFloat() * (G.ThickPools() and G.THICK_POOLS_RELIEF or 1)   -- (1.26.12)
 	local smooth = G.cv.smooth:GetInt()
 	local dbg = 4 * G.cv.dbgview:GetInt()
 	local refr = G.refractionView

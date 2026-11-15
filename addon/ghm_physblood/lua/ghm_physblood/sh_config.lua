@@ -115,6 +115,8 @@ if CLIENT then
 		colBlood     = C("ghmpb_color_blood", "255 10 0", "Your blood colour: a thin film of fresh blood on a light floor, \"R G B\" 0-255"),
 		colDense     = C("ghmpb_color_dense", "171 9 0", "Your dense blood colour: a deep pool, \"R G B\" 0-255"),
 		thickness    = C("ghmpb_thickness", "1.6", "How thick blood stays before it spreads (surface pinning)", 0.5, 4),
+		-- (1.26.12) GHM: players can choose thicker looking pools
+		thickpools   = C("ghmpb_thick_pools", "0", "Thick pools: blood on the world stands deeper before it spreads (1.8x the Thickness setting) and its surface relief is stronger - rounder, raised pools with darker middles", 0, 1),
 		viscosity    = C("ghmpb_viscosity", "1", "Blood viscosity multiplier (higher = slower runs)", 0.3, 4),
 		coag         = C("ghmpb_coagulation", "1", "Blood coagulates (clots, stops flowing, darkens)", 0, 1),
 		-- (1.26.8) GHM's drying settings are the defaults (clotting 535 s, drying 1816 s, soaking 0.28, fresh blood soaks in
