@@ -90,6 +90,10 @@ float topAt(float2 uv)
 	return bedAt(uv) + max(ghmpb_visH(h, s), h) / 19.05;
 }
 
+#if GHMPB_POOL_V2
+#include "ghmpb_pool_v2.h"
+#endif
+
 #if GHMPB_SURF_PASS == 2
 // 6-step horizon-weighted screen-space reflection with cross-filtered roughness footprint
 float3 ssr6(PS_INPUT i, float3 P, float3 R, float rough, out float conf)
@@ -225,6 +229,10 @@ float4 main(PS_INPUT i) : COLOR
 	}
 
 	float amount = h + s * 0.4;
+#if GHMPB_POOL_V2
+	// (1.26.12) micro-height edge cut-out (ghmpb_pool_v2.h) - the same in both passes, so the silhouettes stay locked
+	amount -= ghmpb_poolCut(uv, tx, guv);
+#endif
 	float cov;
 	if (cubic)
 	{
@@ -356,6 +364,10 @@ float4 main(PS_INPUT i) : COLOR
 		// Optical depth variation + fibrin clot-retraction cellular mottling as blood gels
 		float nv = 0.6 * ghmpb_vnoise(f.crackPos * 0.9 + 11.0) + 0.4 * ghmpb_vnoise(f.crackPos * 3.1 + 5.0);
 		float hOpt = hL * lerp(0.85, 1.15, nv);
+#if GHMPB_POOL_V2
+		// (1.26.12) two-way refracted path through the film (ghmpb_pool_v2.h)
+		hOpt *= ghmpb_pathF(saturate(dot(N, normalize(gEye - P))));
+#endif
 		float gel = smoothstep(0.35, 0.92, cf);
 		[branch] if (gel > 0.0 && hL > 0.03)
 		{
@@ -695,10 +707,18 @@ float4 main(PS_INPUT i) : COLOR
 	float mvS = 7.0 * saturate(f.flowSpeed * 0.5);
 	float frW = wet * (1.0 - cf);
 	float rSHi = ghmpb_reflScale() * min(1.0 + (ghmpb_freshShine() + mvS) * frW, 8.0);
+#if GHMPB_SHARP
+	float rSh = ghmpb_sharpScale(frW);   // (1.26.12) highlights and the scene's own reflection near physical strength
+	rSHi = max(rSHi, rSh);
+#endif
 	spec = min(spec * specW * rSHi, 2.25);
 
 	// 5. Environment probe + Mirrored Floor + 6-Step Screen-Space Reflections
 	float rSEnv = ghmpb_reflScale() * min(1.0 + (0.3 * ghmpb_freshShine() + mvS) * frW, 8.0);
+#if GHMPB_SHARP
+	// (the screen-space / mirror reflection weighted up from the dim level Fr carries to the sharp one)
+	float kS = max(rSh / max(rSEnv, 1e-4), 1.0);
+#endif
 	float3 R = reflect(-V, N);
 	float3 envC = ghmpb_probeEnv(P, R, rough);
 	envC *= ghmpb_pt(385.0, 0.0).w > 0.5 ? 1.0 : envOcc;
@@ -727,7 +747,11 @@ float4 main(PS_INPUT i) : COLOR
 		reflConf *= saturate(1.0 - 1.75 * dot(Rr, Ng));
 		reflConf *= ghmpb_pt(385.0, 0.0).w > 0.5 ? 0.40 : 1.0;
 	}
+#if GHMPB_SHARP
+	float3 coatSpec = spec + envC * Fr + Fr * (reflIn * kS - envC) * reflConf;
+#else
 	float3 coatSpec = spec + envC * Fr + Fr * (reflIn - envC) * reflConf;
+#endif
 
 	if (gDbg > 2.5 && gDbg < 3.5)
 	{

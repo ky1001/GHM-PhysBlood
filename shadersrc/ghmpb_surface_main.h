@@ -130,6 +130,10 @@ float topAt(float2 uv)
 	return bedAt(uv) + max(ghmpb_visH(h, s), h) / 19.05;
 }
 
+#if GHMPB_POOL_V2
+#include "ghmpb_pool_v2.h"
+#endif
+
 // low-passed scene under the blood (linear): the light that reaches an opaque pool. Two rings (16 and 44
 // px) so grout lines, tile edges and texture detail do not print through thick blood as light changes
 float3 fbT(float2 suv) { return ghmpb_toLinear(tex2Dlod(FB, float4(suv, 0, 0)).rgb); }
@@ -260,6 +264,10 @@ float4 main(PS_INPUT i) : COLOR
 		s *= gm;
 	}
 	float amount = h + s * 0.4;
+#if GHMPB_POOL_V2
+	// (1.26.12) micro-height edge cut-out (ghmpb_pool_v2.h)
+	amount -= ghmpb_poolCut(uv, tx, guv);
+#endif
 	float cov;
 	if (cubic)
 	{
@@ -500,7 +508,16 @@ float4 main(PS_INPUT i) : COLOR
 			// little (its grazing rays land on the floor beyond the pool - it looked as if the pool were see-through)
 			reflConf *= ghmpb_pt(385.0, 0.0).w > 0.5 ? 0.35 : 1.0;
 		}
+#if GHMPB_SHARP
+		// (1.26.12) the scene's own reflection at the sharp level (ghmpb_sharpScale), the blurred one stays dim: sp.Fr carries
+		// the dim scale, so the screen / mirror reflection is weighted up by the ratio of the two (the aftermath does not flow:
+		// the fresh share from the clotting only)
+		float frS = 1.0 - q.cf;
+		float kS = max(ghmpb_sharpScale(frS) / max(ghmpb_reflScale() * min(1.0 + 0.3 * ghmpb_freshShine() * frS, 8.0), 1e-4), 1.0);
+		sp.col += sp.Fr * (reflIn * kS - sp.env) * reflConf;
+#else
 		sp.col += sp.Fr * (reflIn - sp.env) * reflConf;
+#endif
 		// (1.19.0, pool look: light that went through the blood to the floor and back was scattered on the way - under wet
 		// blood the floor is seen blurred, towards its average colour (E * albedo is the blurred framebuffer), so its texture
 		// does not print through the pool. Mixed into the framebuffer colour handed over: worked out inside, the decode ran

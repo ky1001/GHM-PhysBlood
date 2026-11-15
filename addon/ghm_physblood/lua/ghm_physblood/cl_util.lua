@@ -879,7 +879,9 @@ end
 --   deep 1 -> 1.75 and refl 0.07 -> 0.094 give the 1.26.10d sheen back on a scarlet pool (sRGB ~(98-102, 39, 40)).
 --   refl alone would need 0.14 and turns the pools milky; deep alone loses the scarlet. At Shine 1 the shaders get the
 --   reflection in 64ths, so 0.07 was 4/64 and 0.094 is 6/64 (1.5x). Thin smears stay see-through, deep pools opaque.
-G.SHADER_COMP_PACK = "1.26.11"
+-- (1.26.12) the same calibration for the 1.26.12 pack (pool look v2 + sharp shine: the sharp reflections and highlights have
+-- their own scale in the shaders, ghmpb_sharpScale - refl stays the dim level of the blurred sky / probe reflection)
+G.SHADER_COMP_PACK = "1.26.12"
 G.SHADER_COMP = { abs = 4.5, hue = 0, dry = 6.0, refl = 0.094, deep = 1.75, redHue = 0, ageMax = 1.5, other = 0.5 }
 local NEUTRAL_COMP = { abs = 1, hue = 0, dry = 1, refl = 1, deep = 1, redHue = 0 }
 function G.ShaderComp()

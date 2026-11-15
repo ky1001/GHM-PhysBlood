@@ -63,8 +63,10 @@ bash tools/make_pack.sh           # -> dist/GHM_PhysBlood_Shaders_<version>.zip
 ```
 
 **Shaders:** compile the `*_ps30.hlsl` / `*_vs30.hlsl` wrappers with Valve's ShaderCompile from the Source SDK 2013
-(output prefix `ghmpbb74_`). The world film shaders (`surface`, `surfstatic`, `surfbase`, `surfcoat`) sit at the edge of
-ps_3_0 and are compiled at optimisation level 1. After a shader change, run
+(output prefix `ghmpbb74_`), or with the Windows SDK's `fxc /T ps_3_0 /E main`. The world film shaders (`surface`,
+`surfstatic`, `surfbase`, `surfcoat`) sit at the edge of ps_3_0 and are compiled at the default optimisation level (/O1);
+the world solver (`sim`) and the body film shaders (`bodyfilm`, `bodystatic`) at /O3. Compiled this way the sources give
+byte-identical shaders to the ones in `prebuilt/`. After a shader change, run
 `python3 tools/make_shader_manifest.py prebuilt/shaders/fxc addon/ghm_physblood/lua/ghm_physblood/sh_shaderver.lua <version> "<notes>"`
 so the in-game check knows the new files.
 

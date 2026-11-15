@@ -66,6 +66,13 @@
 // blood washes out over a few seconds (clotted blood much slower) and a dried stain over a minute or two, into the accumulator's lift channel, which the CPU turns
 // into a cloud in the water (cl_water.lua). Just above the water line the wet shore lets a pool's edge run out thin.
 // MRT: COLOR0 = new state, COLOR1 = new accumulator, COLOR2 = new aux, COLOR3 = new ghost-cell export (world patches)
+// BINGHAM YIELD (1.26.12, world patches): blood is a yield-stress (Casson-like) fluid. Across an edge the film only flows
+// once the stress its weight puts on the floor, rho * G * h, beats a small yield stress - as a threshold on the driving
+// acceleration Gy = tau_y / (rho h). Deep pools flow freely; thin sheets and the tapering tongue of a pool stop on the faintest
+// slope or head as finite, serrated sheets instead of creeping on. The yield follows the surface's pinning noise (rough,
+// porous spots hold harder) and rises as the blood clots, so fast channels outrun held zones and fronts on slopes finger.
+// The film a moving sheet leaves behind (retained film = the pinned thickness under the mobile one) varies the same way:
+// streams leave a serrated wet trail. Both are evaluated identically by the two texels of an edge (volume is conserved).
 // =====================================================================================
 // Compiled twice: sim_ps30 (world patches, height field) and simbody_ps30 (bodies, GHMPB_SIMBODY = 1), so each
 // variant carries only its own paths - a single shader holding both ran past what some drivers accept for ps_3_0.
@@ -127,6 +134,13 @@ float waterDepth(float2 uvq)
 float waterPin(float dep) { return lerp(1.0, 0.3, saturate(1.0 + dep / 2.5)) * lerp(1.0, 0.4, saturate(dep / 0.3)); }
 
 #define LEV_H 0.8
+// (1.26.12) tau_y / rho of the film, cm^2/s^2 (~0.027 Pa; real blood is lower, but the cells are 2-3 mm)
+#define GHMPB_YIELD 0.25
+// (1.26.12b) off for now: GHM saw lines in the blood with pool v2. Without the levelling the yield holds back, splats and
+// smears kept the stepped thickness they landed with. Back on with GHMPB_YIELD_ON 1 once it is tuned
+#ifndef GHMPB_YIELD_ON
+#define GHMPB_YIELD_ON 0
+#endif
 bool nbBit(float b) { return fmod(floor(C0.w / b + 0.001), 2.0) > 0.5; }
 
 // volume transfer i -> j (positive) along texel offset d (mm of texel thickness)
@@ -201,10 +215,18 @@ float edgeT(float hi, float hj, float4 fi, float4 fj, float2 vi, float2 vj, floa
 	float pinf = dry ? saturate((drive - Pn) / Pn) : 1.0;
 	float mu = C1.x * (1.0 + C11.y * cfd * cfd * cfd);
 	float hc = hd * 0.1;
+#if !GHMPB_SIMBODY && GHMPB_YIELD_ON
+	// (1.26.12) Bingham yield (see the header): Gy = tau_y / (rho h), tau_y scaled by the edge's pinning noise and the clot
+	Gd = max(Gd - GHMPB_YIELD * (0.5 * (pinI + pinJ)) * (1.0 + 3.0 * cfd) / max(hc, 1e-3), 0.0);
+#endif
 	float u = (GHMPB_RHO * hc * hc / (3.0 * mu)) * Gd / L;
 	u = u * pinf + vd * ((dry && hd < 0.1) ? 0.0 : 1.0) * (1.0 - cfd);
 	u = min(u * C0.z, 0.5);
 	float hret = C1.z * (1.0 + (sqrt(1.0 + C12.w) - 1.0) * press);
+#if !GHMPB_SIMBODY && GHMPB_YIELD_ON
+	// (1.26.12) the pinned film under the moving one follows the surface: more on rough / porous spots, less on smooth ones
+	hret *= lerp(0.55, 1.55, saturate(((fwd ? pinI : pinJ) - 0.6) / 1.15));
+#endif
 	float avail = max(hd - hret, 0.0);
 	// (per edge a donor gives at most 1/8 of its blood; thick world-patch blood 1/10, the rest is the levelling budget)
 	float T = min(avail * u * w, avail * ((hf && hd > LEV_H) ? 0.1 : 0.125));

@@ -43,6 +43,22 @@
 #ifndef GHMPB_WORLD
 #define GHMPB_WORLD 0
 #endif
+// (1.26.12) pool look v2 (ghmpb_pool_v2.h): refracted optical path, micro-height edge cut-out, deep pool centres
+#ifndef GHMPB_POOL_V2
+#define GHMPB_POOL_V2 0
+#endif
+#ifndef GHMPB_SHARP
+#define GHMPB_SHARP 0
+#endif
+#if GHMPB_POOL_V2
+// two-way refracted optical path through the film relative to straight down (n = 1.35; light in at a mean refracted cosine
+// of ~0.88): (1 / mu_v + 1.137) / 2.137, up to ~1.22x at grazing angles - see ghmpb_pool_v2.h
+float ghmpb_pathF(float NoV)
+{
+	float muV = sqrt(max(1.0 - (1.0 - NoV * NoV) / 1.8225, 0.1));
+	return (1.0 / muV + 1.137) / 2.137;
+}
+#endif
 
 float4 SC0 : register(c0);   // (1/ScrW, 1/ScrH, 1/RT size, time)
 float4 SC1 : register(c1);   // (oxygen 0..1 (aftermath layers; live layers carry it per pixel), blood type pair,
@@ -112,6 +128,16 @@ float ghmpb_layerDry()  { return floor(SC13.w) / 64.0; }
 // surface under the blood * 0.999 (1.26.10: the fresh shine, from Lua's "Fresh blood wetness")
 float ghmpb_reflScale() { float w = floor(SC12.w); return (w - 256.0 * floor(w / 256.0)) / 64.0; }
 float ghmpb_freshShine() { return floor(SC12.w / 256.0) * 0.25; }
+#if GHMPB_SHARP
+// (1.26.12) GHM: Workshop players found 1.26.11's blood "not shiny or reflective any more". G.SHADER_COMP.refl (6/64) dims
+// every reflection and highlight to ~1/10 of physical so the blurred sky / probe reflection no longer lays a milky veil
+// over red pools - and the sharp ones went with it. The sharp parts get their own scale: the light highlights and the
+// reflections of the scene itself (screen-space reflection, the mirrored floor) at about physical strength at Shine 1
+// (75 % once the blood has gelled, 100 % fresh), scaled by the Shine setting and the drying like the rest (up to 3x); the
+// blurred probe / cubemap / light-probe reflection keeps the dim 1.26.11 level
+#define GHMPB_SHARP_GAIN 10.667
+float ghmpb_sharpScale(float frW) { return min(ghmpb_reflScale() * (GHMPB_SHARP_GAIN * (0.75 + 0.25 * frW)), 3.0); }
+#endif
 float ghmpb_roughSub()  { return saturate((SC12.w - floor(SC12.w)) / 0.999); }
 // visual height of the film surface (mm) for the relief normals: a pool is flat on top and rises steeply at
 // its rim (the meniscus - blood meets a surface at a contact angle of a few tens of degrees), so the edge of a
@@ -471,6 +497,10 @@ GHMPB_Spec ghmpb_filmSpec(float3 E, float envOcc, float3 Ng, float3 P, GHMPB_Fil
 	// the optical thickness (1.20.0: +-15 %, was +-30 % - thinner spots let the floor show through like a tinted liquid)
 	float nv = 0.6 * ghmpb_vnoise(f.crackPos * 0.9 + 11.0) + 0.4 * ghmpb_vnoise(f.crackPos * 3.1 + 5.0);
 	float hOpt = hL * lerp(0.85, 1.15, nv);
+#if GHMPB_POOL_V2
+	// (1.26.12) two-way refracted path through the film (ghmpb_pool_v2.h)
+	hOpt *= ghmpb_pathF(saturate(dot(N, normalize(gEye - P))));
+#endif
 
 	// ---------------- normals: surface detail is filled in by thick films (q.Nb), film height and beads add relief
 	// any continuous liquid film is glossy, however thin
@@ -777,6 +807,9 @@ GHMPB_Spec ghmpb_filmSpec(float3 E, float envOcc, float3 Ng, float3 P, GHMPB_Fil
 	// pools. Together with the flow at most 8x
 	float frW = wet * (1.0 - cf);
 	float rS = ghmpb_reflScale() * min(1.0 + (ghmpb_freshShine() + mvS) * frW, 8.0);
+#if GHMPB_SHARP
+	rS = max(rS, ghmpb_sharpScale(frW));     // (1.26.12) highlights at least at the sharp level
+#endif
 	spec *= specW * rS;
 	// (rS from here on the reflection's: worked out now, so the flow and fresh factors are not kept to the end - that ran
 	// the shader out of temp registers)
@@ -935,6 +968,19 @@ float3 ghmpb_filmDiffuse(float3 fb, float3 E, GHMPB_Film f, GHMPB_Pre q, GHMPB_S
 		R2 = lerp(R2, ak - sqrt(ak * ak - 1.0), smoothstep(ly == 0 ? 0.2 : 0.03, ly == 0 ? 0.7 : 0.18, d));
 		R2 = ghmpb_km(K, S, d, R2);
 	}
+#if GHMPB_POOL_V2
+	// (1.26.12) DEEP POOL CENTRES: the layer is opaque from ~0.2 mm, but past that the light that makes it back out has crossed
+	// ever more blood and the red goes too (Beer-Lambert two ways, 1.6 / mm at 615 nm; orange, green and blue faster): thin
+	// rims and spatter stay a bright crimson, the middle of a pool sinks to a near-black maroon - darker still as it clots
+	{
+		// (1.26.12b) GHM: lines in the blood - from 0.3 mm the darkening turned every small step in the film's thickness
+		// inside spatter and smears into bright / dark bands. It starts at 0.5 mm now and rises more gently, so spatter and
+		// thin smears look as in 1.26.11 and only real pools get the dark centre
+		float dDeep = max(hOpt - 0.5, 0.0);
+		float4 tD = exp(-float4(0.96, 3.6, 8.7, 11.4) * (2.0 * dDeep));
+		R2 *= lerp((0.26 * (1.0 - 0.45 * cf)).xxxx, 1.0, tD);
+	}
+#endif
 	// the liquid surface (Saunderson correction, n = 1.35): light scattered back up inside the liquid meets
 	// the surface from all angles and about half of it is totally internally reflected back down - it takes
 	// another trip through the blood before it gets out. This is why anything wet looks darker and more
