@@ -13,6 +13,9 @@
 //        surface pin noise (the contact-line pinning multiplier of the texel, see pinNoise in ghmpb_sim_main.h - baked
 //        here once instead of being evaluated for 9 texels every step), texel size cm)
 //       open void: 0     blocked (a wall's foot): (0, 0, 0, -1)
+#ifndef GHMPB_ARMA_BED
+#define GHMPB_ARMA_BED 1
+#endif
 #include "ghmpb_common.h"
 sampler Bed : register(s0);
 sampler SurfBump : register(s1);
@@ -52,7 +55,14 @@ float4 main(PS_INPUT i) : COLOR
 	float n1 = ghmpb_vr(qw, 6.0, 0.8, 11.0);
 	float2 gn = float2(ddx(n1) / max(length(ddx(i.t1.xyz)), 1e-4), ddy(n1) / max(length(ddy(i.t1.xyz)), 1e-4));
 	float groove = (1.0 - smoothstep(0.36, 0.9, abs(n1 - 0.5) / max(length(gn), 0.02))) * smoothstep(0.42, 0.48, ghmpb_vr(q, 14.0, 2.4, 9.0));
+#if GHMPB_ARMA_BED
+	// (Arma pools) no worn grooves and pits: the grooves are contours of a noise, so they close into rings and loops a few cm
+	// across - blood gathered in them and, clotted, they showed as dark rings round a dry spot (GHM PhysBlood for Arma 3 takes
+	// its floors as they are: no made-up grooves). The broad dips stay, so pools still push out lobes along them
+	float relief = C0.w * 0.3 * (rl - 0.5);
+#else
 	float relief = C0.w * (0.3 * (rl - 0.5) - 0.12 * groove - 0.05 * smoothstep(0.66, 0.84, ghmpb_vr(q, 2.8, 0.7, 51.0)));
+#endif
 	// (1.26.9c) floors are never quite level, and not the same everywhere: a world-continuous large-scale fall, as long,
 	// shallow troughs (~2 m long, ~0.5 m across, up to ~5 mm deep) stretched along a direction that turns slowly over the
 	// map, and only in some areas (elsewhere the floor is level). A pool that has enough blood creeps along its trough and

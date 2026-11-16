@@ -582,7 +582,16 @@ float4 main(PS_INPUT i) : COLOR
 	// 2. Full 3D micro-bubble + macro-bubble + boiling/acid blister normals BEFORE lighting
 	float fresh = wet * (1.0 - cf) * smoothstep(0.06, 0.55, hL) * (1.0 - ghmpb_frostAt(w3s));
 	float detail = saturate(2.3 - distEye / 120.0);
+#if GHMPB_ARMA
+	// (Arma pools) small air bubbles only where the blood is frothy (as GHM PhysBlood for Arma 3 draws froth), none from
+	// bright oxygen alone, and none smaller than a few pixels: a dome a pixel across is only a white dot in the sun - the
+	// sparkle that covered fresh pools (1.26.9d had taken these off world floors for the same reason; the 1.26.11 split
+	// shader brought them back)
+	float bubD = saturate(f.froth * 3.2) * fresh;
+	detail *= 1.0 - smoothstep(0.06, 0.16, texPerPix);
+#else
 	float bubD = saturate(max((f.oxy - 0.82) * 1.2, f.froth * 1.6) * 2.0) * fresh;
+#endif
 	float microFoam = 0.0;
 	[branch] if (bubD * detail > 0.02)
 	{
@@ -659,7 +668,16 @@ float4 main(PS_INPUT i) : COLOR
 	rough = lerp(rough, 0.72, ghmpb_char() * (1.0 - wet));
 	rough = lerp(rough, 0.38, saturate(microFoam * 1.2));
 	rough = saturate(rough);
+#if GHMPB_ARMA
+	// (Arma pools) specular anti-aliasing as the Arma hook's pool shader does it (kPsPool: dnn = |ddx n| + |ddy n|, a2 +=
+	// min(2 (var + dnn.dnn / 4), .18)): how much the normal turns from one pixel to the next widens the highlight. With the
+	// near-mirror liquid lobe any texel-sized step of the relief (the parallax march, the depth's F16 steps, fine detail)
+	// otherwise lit single pixels white in the sun - the sparkle dots on fresh pools
+	float3 dnn = abs(ddx(N)) + abs(ddy(N));
+	float a2 = rough * rough * rough * rough + min(4.0 * q.nvar + flowVar + 0.5 * dot(dnn, dnn), 0.18);
+#else
 	float a2 = rough * rough * rough * rough + min(4.0 * q.nvar + flowVar, 0.18);
+#endif
 	rough = max(sqrt(sqrt(a2)), 0.02);
 	float roughSubSheen = saturate(rough * 2.15 + 0.085);
 
