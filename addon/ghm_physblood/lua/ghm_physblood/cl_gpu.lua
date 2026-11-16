@@ -257,32 +257,74 @@ function GPU.UploadImpacts(list, first, count)
 end
 
 GPU.MATTAB_W, GPU.MATTAB_H = 64, 8
+-- (1.26.12) the pool detail of Cazanu Blood Pools (his blood-surface map, used with his permission), drawn the way GHM
+-- PhysBlood for Arma 3 draws it (the shader side is ghmpb_caz.h): the world surface shaders have no free sampler, so the
+-- material table moved into a 2048 x 2048 atlas that holds his map as well (packed by tools/make_caz_atlas.py into
+-- materials/ghm_physblood/cazanu/pool_detail.vtf and copied in here; auto mip-mapped; layout in ghmpb_caz.h). The table
+-- sits at (GPU.MATTAB_X, GPU.MATTAB_Y). DirectX 11 (_ps50) and shader packs older than 1.26.12 keep the 64 x 8 table
+GPU.ATLAS_W, GPU.ATLAS_H = 2048, 2048
+GPU.MATTAB_X, GPU.MATTAB_Y = 0, 0     -- (the far corner of the tile's gutter: the detail never reads it)
+GPU.CAZ_TEX = "ghm_physblood/cazanu/pool_detail"
 function GPU.MatTable()
-	if not GPU.rtMatTable then GPU.rtMatTable = GPU.RT("mattable", GPU.MATTAB_W, GPU.MATTAB_H, GPU.FMT_F16) end
+	if not GPU.rtMatTable then
+		GPU.atlasOn = not GPU.isDX11 and G.NewShaders and G.NewShaders() or false
+		if GPU.atlasOn then
+			GPU.rtMatTable = GetRenderTargetEx(GPU.Name("mattable_atlas2"), GPU.ATLAS_W, GPU.ATLAS_H, RT_SIZE_LITERAL,
+				MATERIAL_RT_DEPTH_NONE, bit.bor(2, 4, 8, 32768), CREATERENDERTARGETFLAGS_AUTOMIPMAP or 2, GPU.FMT_F16)
+			GPU.matTableT = 0   -- (filled in the same frame, before anything is drawn with it)
+		else
+			GPU.rtMatTable = GPU.RT("mattable", GPU.MATTAB_W, GPU.MATTAB_H, GPU.FMT_F16)
+		end
+	end
 	return GPU.rtMatTable
 end
 GPU.matTableT = GPU.matTableT or 0
-function GPU.MatTableList()
+function GPU.MatTableList(ox, oy)
+	ox, oy = ox or 0, oy or 0
 	local list = {}
 	for id = 0, 31 do
 		for row, names in ipairs(G.SurfaceMatRows) do
 			local v = {}
 			for k = 1, 4 do v[k] = names[k] and G.SurfaceMatValue(id, names[k]) or 0 end
-			list[#list + 1] = { id * 2, (row - 1) * 2, id * 2 + 2, row * 2, v }
+			list[#list + 1] = { ox + id * 2, oy + (row - 1) * 2, ox + id * 2 + 2, oy + row * 2, v }
 		end
 	end
 	return list
+end
+-- the detail part of the atlas: Cazanu's map, or neutral (no change to the look) with "Pool detail" off or the file
+-- missing. Done with every table upload: a render target can lose its contents (alt-tab, video settings)
+function GPU.FillAtlas(rt)
+	if GPU.cazOK == nil then GPU.cazOK = file.Exists("materials/" .. GPU.CAZ_TEX .. ".vtf", "GAME") end
+	if GPU.cazOK and G.cv.pooldetail and G.cv.pooldetail:GetBool() then
+		GPU.Copy(rt, GPU.CAZ_TEX)
+	else
+		GPU.ClearTo(rt, 0.4, 0.5, 0.5, 0.5)
+	end
 end
 function GPU.UploadMatTable(force)
 	local now = RealTime()
 	if not force and now < GPU.matTableT then return end
 	GPU.matTableT = now + 2
-	GPU.matTableList = GPU.matTableList or GPU.MatTableList()
 	local rt = GPU.MatTable()
+	if GPU.atlasOn then
+		GPU.matTableListA = GPU.matTableListA or GPU.MatTableList(GPU.MATTAB_X, GPU.MATTAB_Y)
+		GPU.FillAtlas(rt)
+		render.PushRenderTarget(rt)
+		render.SetMaterial(GPU.Blit())
+		GPU.Quads(GPU.ATLAS_W, GPU.ATLAS_H, GPU.matTableListA)
+		render.PopRenderTarget()
+		return
+	end
+	GPU.matTableList = GPU.matTableList or GPU.MatTableList()
 	render.PushRenderTarget(rt)
 	render.SetMaterial(GPU.Blit())
 	GPU.Quads(GPU.MATTAB_W, GPU.MATTAB_H, GPU.matTableList)
 	render.PopRenderTarget()
+end
+-- (1.26.12) "Glossy blood" (ghmpb_glossy): Fresnel F0 0.065 instead of the physical 0.027 on wet world blood (+ 8192 in
+-- the reflection word, read by the 1.26.12 world surface shaders only - not with DirectX 11 or an older shader pack)
+function G.Glossy()
+	return not GPU.isDX11 and G.cv.glossy ~= nil and G.cv.glossy:GetBool() and G.NewShaders ~= nil and G.NewShaders() or false
 end
 
 GPU.dustPool = GPU.dustPool or {}

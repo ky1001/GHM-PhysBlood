@@ -37,6 +37,9 @@ sampler MatT     : register(s7);
 #define GHMPB_SMALLBUB 1
 #endif
 #include "ghmpb_shade.h"
+#if GHMPB_CAZ
+#include "ghmpb_caz.h"
+#endif
 
 struct PS_INPUT
 {
@@ -202,6 +205,9 @@ float4 main(PS_INPUT i) : COLOR
 	float2 uv = uv0;
 	float3 Tw0 = i.t1.xyz, Bw0 = i.t2.xyz;
 	float2 guv = float2(dot(P, Tw0) / max(dot(Tw0, Tw0), 1e-8), dot(P, Bw0) / max(dot(Bw0, Bw0), 1e-8));
+#if GHMPB_CAZ
+	float2 cazDx = ddx(guv), cazDy = ddy(guv);   // (before the wrap: no jump in the mip level there)
+#endif
 	guv = frac(guv / 16.0) * 16.0;
 	if (smoothMode > 1.5)
 	{
@@ -228,8 +234,17 @@ float4 main(PS_INPUT i) : COLOR
 		s *= gm;
 	}
 
+#if GHMPB_CAZ
+	// (1.26.12) Cazanu's blood surface, the Arma way (ghmpb_caz.h): pass 1 keeps its oxygen shift, pass 2 its slope
+	float cazW = caz_weight(h, fm.z, cazDx, cazDy);
+	float4 cazD = caz_detail(guv, cazDx, cazDy);
+#if GHMPB_SURF_PASS == 2
+	float2 cazSl = caz_slope(cazD, cazW);
+#endif
+#endif
 	float amount = h + s * 0.4;
-#if GHMPB_POOL_V2
+#if GHMPB_POOL_V2 && !GHMPB_ARMA
+	// (Arma pools: no cut-out - a pool ends on a smooth, rounded edge)
 	// (1.26.12) micro-height edge cut-out (ghmpb_pool_v2.h) - the same in both passes, so the silhouettes stay locked
 	amount -= ghmpb_poolCut(uv, tx, guv);
 #endif
@@ -288,7 +303,13 @@ float4 main(PS_INPUT i) : COLOR
 		slope = dhdu * Tw / max(dot(Tw, Tw), 1e-8) + dhdv * Bw / max(dot(Bw, Bw), 1e-8);
 	}
 	float rimW = smoothstep(0.08, 0.3, length(float2(ddx(h), ddy(h))) / ((length(float2(ddx(uv.x), ddy(uv.x))) / tx + 1e-4) * max(h, 0.02)));
+#if GHMPB_ARMA
+	// (Arma pools) deep inside a pool the film's own relief sinks in further (gpb.html: x 0.08 under a pool): the middle of a
+	// pool is a level, smooth liquid surface; the rim keeps its full slope
+	slope *= lerp(lerp(0.2, 0.08, smoothstep(0.3, 1.2, h)), 1.0, rimW);
+#else
 	slope *= lerp(0.2, 1.0, rimW);
+#endif
 
 	float2 suv = (i.vpos + 0.5) * SC0.xy;
 	float3 fbG = tex2Dlod(FB, float4(suv, 0, 0)).rgb;
@@ -317,7 +338,11 @@ float4 main(PS_INPUT i) : COLOR
 	GHMPB_Film f;
 	f.h = h; f.s = s; f.clot = fm.z; f.slope = slope;
 	f.alt = altF;
+#if GHMPB_CAZ && GHMPB_SURF_PASS == 1
+	f.oxy = caz_oxy(oxyF, cazD, cazW);
+#else
 	f.oxy = oxyF;
+#endif
 	f.flowPos = guv * 3.0;
 	f.crackPos = guv / tx * 0.35;
 	f.serum = 0.0;
@@ -398,7 +423,7 @@ float4 main(PS_INPUT i) : COLOR
 		float3 fbRefr = transWindow > 0.005 ? ghmpb_toLinear(tex2Dlod(FB, float4(suvRefr, 0, 0)).rgb) : fb;
 
 		// 2. Directional sun + flashlight meniscus caustics focused onto the substrate under curved translucent rims
-		float rimT = saturate((1.0 - dot(N, Nb)) * 6.0);
+		float rimT = saturate((1.0 - dot(N, Nb)) * GHMPB_RIMK);
 		float caustMask = transWindow * rimT * (1.0 - 0.75 * cf);
 		[branch] if (caustMask > 0.01)
 		{
@@ -434,7 +459,7 @@ float4 main(PS_INPUT i) : COLOR
 		float wetSpec = wet * (1.0 - 0.55 * fabric * saturate(1.0 - hL / 0.5));
 		float drySpec = (1.0 - wet) * dryC * (1.0 - 0.85 * soakF);
 		float specW = wetSpec + drySpec;
-		float F0s = lerp(GHMPB_F0_DRY, GHMPB_F0_WET, wet);
+		float F0s = lerp(GHMPB_F0_DRY, GHMPB_F0_WETC, wet);
 		float rLiquid = lerp(0.32, 0.03, saturate(wv));
 		float rough = lerp(max(roughSub, 0.12), rLiquid, smoothstep(0.02, 0.2, hL * wv));
 		rough = lerp(rough, 0.13, smoothstep(0.6, 0.95, cf) * saturate(hL / 0.05));
@@ -452,7 +477,7 @@ float4 main(PS_INPUT i) : COLOR
 		sp.env = float3(0, 0, 0);
 		sp.N = N;
 		sp.V = V;
-		sp.dmul = lerp(1.0, relief, relW) * (1.0 - 0.32 * rimT * wet * (1.0 - 0.6 * cf)) * (1.0 + 1.5 * foam);
+		sp.dmul = lerp(1.0, relief, relW) * (1.0 - (GHMPB_RIMDARK + 0.02) * rimT * wet * (1.0 - 0.6 * cf)) * (1.0 + 1.5 * foam);
 		sp.hOpt = hOpt;
 		sp.crack = crack;
 		sp.foam = foam;
@@ -485,6 +510,10 @@ float4 main(PS_INPUT i) : COLOR
 	float3 Bt2 = cross(Ng, Tt2);
 	float3 N = q.N0;
 	float3 Nb = q.Nb;
+#if GHMPB_CAZ
+	// (1.26.12) Cazanu's blood surface (world-anchored, along the patch axes)
+	N = normalize(N + normalize(Tw0) * cazSl.x + normalize(Bw0) * cazSl.y);
+#endif
 
 	// Dried crust crack normals
 	float sd = sL * 0.3;
@@ -539,6 +568,16 @@ float4 main(PS_INPUT i) : COLOR
 		N = normalize(N - Fw * (rgFine.x * (0.14 / st) + rgSwell.x * 0.085) - Fp * (rgFine.y * 0.14 + rgSwell.y * 0.095));
 		flowVar = amFine * amFine * 0.03 + amSwell * amSwell * 0.015;
 	}
+
+#if GHMPB_ARMA
+	// (Arma pools) the swells and dimples of fresh liquid (see ghmpb_filmSpec in ghmpb_shade.h)
+	{
+		float uw = wet * (1.0 - cf) * hL;
+		float2 ug = ghmpb_vnoise_grad(f.crackPos * 0.39 + 5.3) * (0.0102 * saturate((480.0 - distEye) / 200.0))
+		          + ghmpb_vnoise_grad(f.crackPos * 0.9 + 1.7) * (0.0118 * saturate((200.0 - distEye) / 100.0));
+		N = normalize(N - (Tt2 * ug.x + Bt2 * ug.y) * min(uw, 3.0));
+	}
+#endif
 
 	// 2. Full 3D micro-bubble + macro-bubble + boiling/acid blister normals BEFORE lighting
 	float fresh = wet * (1.0 - cf) * smoothstep(0.06, 0.55, hL) * (1.0 - ghmpb_frostAt(w3s));
@@ -607,7 +646,7 @@ float4 main(PS_INPUT i) : COLOR
 	float wetSpec = wet * (1.0 - 0.55 * fabric * saturate(1.0 - hL / 0.5));
 	float drySpec = (1.0 - wet) * dryC * (1.0 - 0.85 * soakF);
 	float specW = wetSpec + drySpec;
-	float F0s = lerp(GHMPB_F0_DRY, GHMPB_F0_WET, wet);
+	float F0s = lerp(GHMPB_F0_DRY, GHMPB_F0_WETC, wet);
 
 	float rLiquid = lerp(0.30, 0.026, saturate(wv));
 	float rough = lerp(max(roughSub, 0.12), rLiquid, smoothstep(0.02, 0.2, hL * wv));

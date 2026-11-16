@@ -31,6 +31,9 @@ sampler AccT   : register(s6);
 sampler MatT   : register(s7);
 #define GHMPB_WORLD 1
 #include "ghmpb_shade.h"
+#if GHMPB_CAZ
+#include "ghmpb_caz.h"
+#endif
 
 struct PS_INPUT {
 	float4 t0   : TEXCOORD0;
@@ -235,6 +238,9 @@ float4 main(PS_INPUT i) : COLOR
 	// ripples line up across patch borders instead of restarting in every patch
 	float3 Tw0 = i.t1.xyz, Bw0 = i.t2.xyz;
 	float2 guv = float2(dot(P, Tw0) / max(dot(Tw0, Tw0), 1e-8), dot(P, Bw0) / max(dot(Bw0, Bw0), 1e-8));
+#if GHMPB_CAZ
+	float2 cazDx = ddx(guv), cazDy = ddy(guv);   // (before the wrap: no jump in the mip level there)
+#endif
 	guv = frac(guv / 16.0) * 16.0;
 	if (smoothMode > 1.5)
 	{
@@ -263,8 +269,15 @@ float4 main(PS_INPUT i) : COLOR
 		h *= gm;
 		s *= gm;
 	}
+#if GHMPB_CAZ
+	// (1.26.12) Cazanu's blood surface, the Arma way (ghmpb_caz.h): its slope and its oxygen shift
+	float cazW = caz_weight(h, fm.z, cazDx, cazDy);
+	float4 cazD = caz_detail(guv, cazDx, cazDy);
+	float2 cazSl = caz_slope(cazD, cazW);
+#endif
 	float amount = h + s * 0.4;
-#if GHMPB_POOL_V2
+#if GHMPB_POOL_V2 && !GHMPB_ARMA
+	// (Arma pools: no cut-out - a pool ends on a smooth, rounded edge)
 	// (1.26.12) micro-height edge cut-out (ghmpb_pool_v2.h)
 	amount -= ghmpb_poolCut(uv, tx, guv);
 #endif
@@ -383,7 +396,13 @@ float4 main(PS_INPUT i) : COLOR
 	// as thick, jelly ripples (GHM: "now it looks like ... depth fluid thick ripples"); the fine surface of the flowing liquid
 	// comes from the flow-mapped ripples (ghmpb_filmSpec) instead
 	float rimW = smoothstep(0.08, 0.3, length(float2(ddx(h), ddy(h))) / ((length(float2(ddx(uv.x), ddy(uv.x))) / tx + 1e-4) * max(h, 0.02)));
+#if GHMPB_ARMA
+	// (Arma pools) deep inside a pool the film's own relief sinks in further (gpb.html: x 0.08 under a pool): the middle of a
+	// pool is a level, smooth liquid surface; the rim keeps its full slope
+	slope *= lerp(lerp(0.2, 0.08, smoothstep(0.3, 1.2, h)), 1.0, rimW);
+#else
 	slope *= lerp(0.2, 1.0, rimW);
+#endif
 
 	float2 suv = (i.vpos + 0.5) * SC0.xy;
 	float3 fbG = tex2Dlod(FB, float4(suv, 0, 0)).rgb;
@@ -417,7 +436,11 @@ float4 main(PS_INPUT i) : COLOR
 	GHMPB_Film f;
 	f.h = h; f.s = s; f.clot = fm.z; f.slope = slope;
 	f.alt = altF;
+#if GHMPB_CAZ
+	f.oxy = caz_oxy(oxyF, cazD, cazW);
+#else
 	f.oxy = oxyF;
+#endif
 	f.flowPos = guv * 3.0;
 	f.crackPos = guv / tx * 0.35;
 	f.serum = 0.0;
@@ -452,6 +475,10 @@ float4 main(PS_INPUT i) : COLOR
 	// everything that needs screen derivatives first; the rest of the shading only runs where there is blood (most
 	// of a patch's quad is bare surface)
 	GHMPB_Pre q = ghmpb_filmPre(Ng, Ns, P, f, dryT);
+#if GHMPB_CAZ
+	// (1.26.12) Cazanu's blood surface on the normal the film shading starts from (along the patch axes)
+	q.N0 = normalize(q.N0 + normalize(Tw0) * cazSl.x + normalize(Bw0) * cazSl.y);
+#endif
 	float3 col = fb;
 	[branch] if (alive > 0.002)
 	{

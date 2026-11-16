@@ -116,6 +116,9 @@ if CLIENT then
 		colDense     = C("ghmpb_color_dense", "171 9 0", "Your dense blood colour: a deep pool, \"R G B\" 0-255"),
 		thickness    = C("ghmpb_thickness", "1.6", "How thick blood stays before it spreads (surface pinning)", 0.5, 4),
 		-- (1.26.12) GHM: players can choose thicker looking pools
+		-- (1.26.12) from Cazanu Blood Pools (used with his permission): his blood-surface map, as GHM PhysBlood for Arma 3 uses it
+		pooldetail   = C("ghmpb_pool_detail", "1", "Pool detail: the blood-surface map of Cazanu Blood Pools on pools, as in GHM PhysBlood for Arma 3 - fine relief and a little shade variation in the liquid", 0, 1),
+		glossy       = C("ghmpb_glossy", "1", "Glossy blood: wet blood on the world reflects more (Fresnel 0.065; the physical value is 0.027) - about 2.4x the reflection seen from above", 0, 1),
 		thickpools   = C("ghmpb_thick_pools", "0", "Thick pools: blood on the world stands deeper before it spreads (1.8x the Thickness setting) and its surface relief is stronger - rounder, raised pools with darker middles", 0, 1),
 		viscosity    = C("ghmpb_viscosity", "1", "Blood viscosity multiplier (higher = slower runs)", 0.3, 4),
 		coag         = C("ghmpb_coagulation", "1", "Blood coagulates (clots, stops flowing, darkens)", 0, 1),

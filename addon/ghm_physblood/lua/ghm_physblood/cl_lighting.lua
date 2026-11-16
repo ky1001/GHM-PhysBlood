@@ -203,12 +203,14 @@ function L.FreshShineQ()
 	local fw = cv and math.Clamp(cv:GetFloat(), 1, 3) or 2.5
 	return math.floor((fw - 1) * 2 * 4 + 0.5)
 end
-function L.Apply(mat, info, rough, c2w, layerWord, elemWord, reflMul)
+function L.Apply(mat, info, rough, c2w, layerWord, elemWord, reflMul, gloss)
 	local GPU = G.GPU
 	local envWord = math.floor(math.Clamp(G.cv.reflect:GetFloat() * (reflMul or 1) * (G.ShaderComp and G.ShaderComp().refl or 1), 0, 3) * 64 + 0.5) + math.Clamp(rough or 0.35, 0, 1) * 0.999
 	-- (1.26.10) fresh blood's extra shine (the shaders: 256 x 4 x it on top, until the blood gels), from "Fresh blood
 	-- wetness" - only for the shader pack that reads it (an older one would take it for a huge reflection strength)
 	if G.NewShaders and G.NewShaders() then envWord = envWord + 256 * L.FreshShineQ() end
+	-- (1.26.12) Glossy blood (G.Glossy, world surface shaders of the 1.26.12 pack only)
+	if gloss then envWord = envWord + 8192 end
 	GPU.SetC(mat, 2, info.dir.x, info.dir.y, info.dir.z, c2w or 0)
 	local fpos, fdir, fcos, frange = L.Flashlight()
 	GPU.SetC(mat, 3, info.col.x, info.col.y, info.col.z, (fpos and 1 or 0) + 2 * (elemWord or 0))

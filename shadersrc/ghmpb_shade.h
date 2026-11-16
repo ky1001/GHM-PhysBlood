@@ -50,6 +50,47 @@
 #ifndef GHMPB_SHARP
 #define GHMPB_SHARP 0
 #endif
+// (1.26.12) GHMPB_GLOSSY: the "Glossy blood" option (ghmpb_glossy: Fresnel F0 0.065 instead of the physical 0.027 on wet
+// blood) - world surface shaders only (surfbase / surfcoat / surfstatic)
+#ifndef GHMPB_GLOSSY
+#define GHMPB_GLOSSY 0
+#endif
+// (1.26.12) GHMPB_CAZ: the pool detail from Cazanu Blood Pools, drawn as GHM PhysBlood for Arma 3 draws it (ghmpb_caz.h);
+// GHMPB_ATLAS: the material table sits in the 2048 x 2048 detail atlas (both on the world surface shaders; the DirectX 11
+// _ps50 files keep the 64 x 8 table)
+#ifndef GHMPB_CAZ
+#define GHMPB_CAZ 0
+#endif
+#if GHMPB_CAZ
+#undef GHMPB_ATLAS
+#define GHMPB_ATLAS 1
+#endif
+#ifndef GHMPB_ATLAS
+#define GHMPB_ATLAS 0
+#endif
+// (1.26.12) GHMPB_ARMA: pools drawn the way GHM PhysBlood for Arma 3 draws them (its graphics hook, hook\ghm_decals.cpp,
+// kPsPool / kPsComp) - the world surface shaders surfbase / surfcoat / surfstatic:
+//   - a thin film stays a continuous film (no break-up into islands with lit rims: a maze of worms and white dots on smears)
+//   - no edge cut-out of the surface's micro relief (pool v2's serrated rims and dry pores): a pool ends on a smooth edge
+//   - deep inside a pool the film's own relief sinks in (x 0.08): the middle is level, the rim keeps its slope, which never
+//     tilts the surface by more than ~22 degrees (0.4; 0.16 on rough ground)
+//   - fresh liquid shows low swells and dimples, 0.45 x its depth high over 4.4 and 1.9 cm, gone as it gels
+//   - the raised liquid edge reads darker (light bent away through the lens of the meniscus, 0.45)
+//   - with GHMPB_CAZ, Cazanu's blood-surface map the way the hook uses it (ghmpb_caz.h)
+#ifndef GHMPB_ARMA
+#define GHMPB_ARMA 0
+#endif
+#if GHMPB_ARMA && GHMPB_WORLD
+// the steepest tilt a pool's surface may take (tan, ~22 degrees) on smooth ground / on the roughest ground
+#define GHMPB_ARMA_MN 0.4
+#define GHMPB_ARMA_MNR 0.16
+// meniscus: how strongly the tilt (1 - N.Nb) counts as rim, and how much the rim darkens the wet blood
+#define GHMPB_RIMK 17.0
+#define GHMPB_RIMDARK 0.45
+#else
+#define GHMPB_RIMK 6.0
+#define GHMPB_RIMDARK 0.3
+#endif
 #if GHMPB_POOL_V2
 // two-way refracted optical path through the film relative to straight down (n = 1.35; light in at a mean refracted cosine
 // of ~0.88): (1 / mu_v + 1.137) / 2.137, up to ~1.22x at grazing angles - see ghmpb_pool_v2.h
@@ -127,7 +168,15 @@ float ghmpb_layerDry()  { return floor(SC13.w) / 64.0; }
 // SC12.w = reflection strength * 64 (integer part, 0..192) + 256 * (fresh blood's extra shine * 4) + micro roughness of the
 // surface under the blood * 0.999 (1.26.10: the fresh shine, from Lua's "Fresh blood wetness")
 float ghmpb_reflScale() { float w = floor(SC12.w); return (w - 256.0 * floor(w / 256.0)) / 64.0; }
+#if GHMPB_GLOSSY
+// (1.26.12) + 8192: "Glossy blood" (ghmpb_glossy, Lua G.Glossy - world surface shaders only)
+float ghmpb_freshShine() { float w = floor(SC12.w / 256.0); return (w - 32.0 * floor(w / 32.0)) * 0.25; }
+float ghmpb_glossy() { return SC12.w > 8191.5 ? 1.0 : 0.0; }
+#define GHMPB_F0_WETC lerp(GHMPB_F0_WET, 0.065, ghmpb_glossy())
+#else
 float ghmpb_freshShine() { return floor(SC12.w / 256.0) * 0.25; }
+#define GHMPB_F0_WETC GHMPB_F0_WET
+#endif
 #if GHMPB_SHARP
 // (1.26.12) GHM: Workshop players found 1.26.11's blood "not shiny or reflective any more". G.SHADER_COMP.refl (6/64) dims
 // every reflection and highlight to ~1/10 of physical so the blurred sky / probe reflection no longer lays a milky veil
@@ -177,7 +226,12 @@ float ghmpb_matId() { float w = SC2.w - 1024.0 * floor(SC2.w / 1024.0 + 1e-4); r
 float ghmpb_serumOn() { return SC2.w > 1023.5 ? 1.0 : 0.0; }
 // (vo: a small offset that keeps two lookups of the same row from being merged and kept alive in between; harmless,
 // every value fills a 2 x 2 block)
+#if GHMPB_ATLAS
+// (1.26.12) the table at texels (0, 0) of the 2048 x 2048 detail atlas (GPU.MATTAB_X / _Y in cl_gpu.lua)
+float4 ghmpb_mat(float row, float vo) { return tex2Dlod(MatT, float4((ghmpb_matId() * 2.0 + 1.0) / 2048.0, (row * 2.0 + 1.0 + vo) / 2048.0, 0, 0)); }
+#else
 float4 ghmpb_mat(float row, float vo) { return tex2Dlod(MatT, float4((ghmpb_matId() * 2.0 + 1.0) / 64.0, (row * 2.0 + 1.0 + vo) / 8.0, 0, 0)); }
+#endif
 #else
 float4 ghmpb_mat(float row, float vo) { return row < 0.5 ? float4(0, 1, 1, 1) : (row < 1.5 ? float4(1, 0, 0, 0) : (row < 2.5 ? float4(0, 3, 0, 0.6) : float4(0, 0, 0, 0))); }
 #endif
@@ -412,12 +466,19 @@ GHMPB_Pre ghmpb_filmPre(float3 Ng, float3 Ns, float3 P, GHMPB_Film f, float dryT
 	float cover = saturate((q.h + q.s) / hc);
 	float coverF = pow(cover, 0.6);
 	// (broad, soft blotches a few texels across: smears and beads, not a speckle)
+#if GHMPB_ARMA && GHMPB_WORLD
+	// (Arma pools) a thin film stays a continuous film: the break-up into islands with lit rims drew a maze of worms and
+	// white dots over every smear (the Arma version has none: thin blood there is a smooth, tinted film)
+	float isl = 1.0;
+	float gather = 1.0;
+#else
 	float nd = 0.65 * ghmpb_vnoise(f.crackPos * 0.32 + 3.1) + 0.35 * ghmpb_vnoise(f.crackPos * 0.85 + 9.7);
 	float ndw = max(fwidth(nd), 0.05);
 	float thr = lerp(0.82, 0.08, coverF);
 	float isl = smoothstep(thr - ndw, thr + ndw, nd);
 	isl = cover >= 0.999 ? 1.0 : isl;
 	float gather = isl / max(coverF, 0.12);
+#endif
 	q.hL = q.h * gather;
 	q.sL = q.s * gather;
 	// normals: surface detail is filled in by thick films (a pool is a liquid surface: it is flat whatever is
@@ -435,8 +496,17 @@ GHMPB_Pre ghmpb_filmPre(float3 Ng, float3 Ns, float3 P, GHMPB_Film f, float dryT
 	// beads and droplets of a broken-up film are little domes: their rims catch the light
 	float bead = (1.0 - isl) * isl * 4.0 * (1.0 - cover) * (1.0 - fabric);
 	float2 bg = float2(ddx(isl), ddy(isl));
+#if GHMPB_ARMA && GHMPB_WORLD
+	// (Arma pools) softer bead rims (0.2): on a thin smear they lit up as a maze of white dots
+	float3 beadV = -(normalize(ddx(P)) * bg.x + normalize(ddy(P)) * bg.y) * 0.2 * bead;
+	// (Arma pools) the film's slope tilts the surface by at most GHMPB_ARMA_MN (gpb.html: MN = mix(0.34, 0.14, rough^2))
+	float3 tiltA = f.slope * ghmpb_ndepth() - beadV;
+	float mnA = lerp(GHMPB_ARMA_MN, GHMPB_ARMA_MNR, roughSub * roughSub);
+	q.N0 = normalize(q.Nb - tiltA * min(1.0, mnA / max(length(tiltA), 1e-5)));
+#else
 	float3 beadV = -(normalize(ddx(P)) * bg.x + normalize(ddy(P)) * bg.y) * 0.4 * bead;
 	q.N0 = normalize(q.Nb - f.slope * ghmpb_ndepth() + beadV);
+#endif
 	// specular anti-aliasing: the normal variation inside the pixel
 	float3 dNx = ddx(q.N0), dNy = ddy(q.N0);
 	q.nvar = 0.25 * (dot(dNx, dNx) + dot(dNy, dNy));
@@ -477,7 +547,7 @@ GHMPB_Spec ghmpb_filmSpec(float3 E, float envOcc, float3 Ng, float3 P, GHMPB_Fil
 	float3 N = q.N0;
 	float3 Nb = q.Nb;
 	// how steeply the film's own surface stands at this pixel (the meniscus at the rim of a pool, a drop, a bead)
-	float rimT = saturate((1.0 - dot(N, Nb)) * 6.0);
+	float rimT = saturate((1.0 - dot(N, Nb)) * GHMPB_RIMK);
 	// ---------------- dried crust: shrinkage cracks where it was thick
 	float sd = sL * 0.3;
 	// (cloth soaks the blood up: it stiffens and darkens, it does not crack like a crust on a hard surface)
@@ -560,6 +630,19 @@ GHMPB_Spec ghmpb_filmSpec(float3 E, float envOcc, float3 Ng, float3 P, GHMPB_Fil
 		N = normalize(N - (Fw * rg.x * 0.012 + cross(Ng, Fw) * rg.y * 0.05));
 #endif
 	}
+#if GHMPB_ARMA && GHMPB_WORLD
+	// (Arma pools) fresh liquid is not a flat sheet: low swells and dimples over its surface (it was poured, it is still
+	// settling), a few times its own depth across, that catch the light as broken highlights (the Arma hook: 0.45 x the depth
+	// high, cells of 4.4 and 1.9 cm). Gone as it gels, faded out with distance before they are under a few pixels.
+	// World-anchored (crackPos: 1 = ~1.7 cm); the slope of a swell is its height over its cell: 0.45 h / 44 mm, 0.225 h / 19 mm
+	{
+		float dE = length(gEye - P);
+		float uw = wet * (1.0 - cf) * hL;
+		float2 ug = ghmpb_vnoise_grad(f.crackPos * 0.39 + 5.3) * (0.0102 * saturate((480.0 - dE) / 200.0))
+		          + ghmpb_vnoise_grad(f.crackPos * 0.9 + 1.7) * (0.0118 * saturate((200.0 - dE) / 100.0));
+		N = normalize(N - (Tt2 * ug.x + Bt2 * ug.y) * min(uw, 3.0));
+	}
+#endif
 	// froth on the blood (world floors, 1.19.0) / of boiling and fizzing blood (models, 1.17.0)
 	float foam = 0.0;
 	float fresh = wet * (1.0 - cf) * smoothstep(0.08, 0.6, hL) * (1.0 - ghmpb_frostAt(w3s));
@@ -641,7 +724,7 @@ GHMPB_Spec ghmpb_filmSpec(float3 E, float envOcc, float3 Ng, float3 P, GHMPB_Fil
 		float3 Esh0 = ghmpb_shIrradiance(Nb, SC15, SC16, SC17);
 		relief = clamp(ghmpb_luma(ghmpb_shIrradiance(N, SC15, SC16, SC17)) / max(ghmpb_luma(Esh0), 1e-3), 0.65, 1.5);
 	}
-	o.dmul = lerp(1.0, relief, relW) * (1.0 - 0.3 * rimT * wet * (1.0 - 0.6 * cf));
+	o.dmul = lerp(1.0, relief, relW) * (1.0 - GHMPB_RIMDARK * rimT * wet * (1.0 - 0.6 * cf));
 #if GHMPB_WORLD
 	// froth (1.19.0): lighter than the blood under it - the blood's own colour brightened, plus a pale pink veil (seeded into
 	// the highlights below: kept as a value of its own through the lights' loop, it took a temp register)
@@ -670,7 +753,7 @@ GHMPB_Spec ghmpb_filmSpec(float3 E, float envOcc, float3 Ng, float3 P, GHMPB_Fil
 	float drySpec = (1.0 - wet) * dryC * (1.0 - 0.85 * soakF);                  // the crust is a dielectric too (none soaked in)
 	wetSpec = max(wetSpec, ser * 0.22);                                        // (1.26.9c: dried serum only a faint sheen, was 0.8 - a bright line)
 	float specW = wetSpec + drySpec;
-	float F0s = lerp(GHMPB_F0_DRY, GHMPB_F0_WET, wet);
+	float F0s = lerp(GHMPB_F0_DRY, GHMPB_F0_WETC, wet);
 	// roughness: the free surface of a liquid has no micro roughness of its own - a pool levels whatever is under it into a
 	// mirror; a thin film still follows the micro relief of skin, stone or cloth. Gelled blood keeps a glossy, faintly
 	// satin skin (clotted blood still looks wet). A dried crust: glassy where it was thick (a dried pool is a glossy

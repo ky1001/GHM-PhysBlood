@@ -2401,11 +2401,12 @@ local function DrawGlobals()
 	local g1, g2, g3, g4 = 0, 0, cv.normaldepth:GetFloat() * (G.ThickPools() and G.THICK_POOLS_RELIEF or 1), G.BloodAbsorb()
 	local g5, g6, g7, g8 = cv.smooth:GetInt(), cv.dbgview:GetInt(), cv.reflect:GetFloat(), G.BloodHue()
 	local g9, g10, g11 = cv.colDry:GetFloat(), cv.matlook:GetBool(), cv.poollook:GetFloat()
+	local g12 = G.Glossy()   -- (1.26.12)
 	if fpos or g1 ~= gPrev[1] or g2 ~= gPrev[2] or g3 ~= gPrev[3] or g4 ~= gPrev[4] or g5 ~= gPrev[5] or g6 ~= gPrev[6]
-		or g7 ~= gPrev[7] or g8 ~= gPrev[8] or g9 ~= gPrev[9] or g10 ~= gPrev[10] or g11 ~= gPrev[11] or gPrev.fl then
+		or g7 ~= gPrev[7] or g8 ~= gPrev[8] or g9 ~= gPrev[9] or g10 ~= gPrev[10] or g11 ~= gPrev[11] or g12 ~= gPrev[12] or gPrev.fl then
 		S.drawVer = S.drawVer + 1
 		gPrev[1], gPrev[2], gPrev[3], gPrev[4], gPrev[5], gPrev[6], gPrev[7], gPrev[8], gPrev[9], gPrev[10] = g1, g2, g3, g4, g5, g6, g7, g8, g9, g10
-		gPrev[11] = g11
+		gPrev[11], gPrev[12] = g11, g12
 	end
 	gPrev.fl = fpos ~= nil
 	return g3, g4, g5, g6 * 4
@@ -2467,7 +2468,7 @@ function S.DrawStatic()
 					GPU.SetC(mat, 1, a.oxy, S.LookPair(pair, a, true, wq / 16), GPU.PackZW(normalDepth, a.surf.fabric or 0, a.btype or 0))
 					-- (1.26.9c) + 1024: a wounded body bled into this pool - its serum ring may show (ghmpb_serumOn in the shader)
 					G.Light.Apply(mat, light, a.surf.rough, smooth + dbg + 32 * S.MatId(a.surfName) + ((a.woundPool and G.NewShaders and G.NewShaders()) and 1024 or 0),
-						GPU.LayerWord(fq / 128, aAge), ew, rq / 64)
+						GPU.LayerWord(fq / 128, aAge), ew, rq / 64, G.Glossy())
 					G.Light.ApplySH4(mat, light, a.albedo.x, a.albedo.y, a.albedo.z, G.AbsorbAged(a.btype or 0, aq / 32))
 					updated = updated + 1
 				end
@@ -2487,7 +2488,7 @@ end
 S.POOL_FADEIN = 0.55
 local enhVis = {}
 
-local function ApplyPatchUniforms(mat, p, s, sw, sh, now, normalDepth, smooth, dbg, Probes, bindProbe)
+local function ApplyPatchUniforms(mat, p, s, sw, sh, now, normalDepth, smooth, dbg, Probes, bindProbe, enh)
 	local light = G.Light.Get(p, p.probePos, 0.3)
 	GPU.SetC(mat, 0, 1 / sw, 1 / sh, 1 / s.res, now)
 	local gAge = now - (p.groupBorn or p.bornT or p.touched or now)
@@ -2502,7 +2503,7 @@ local function ApplyPatchUniforms(mat, p, s, sw, sh, now, normalDepth, smooth, d
 	local fedW = (p.fedT and now - p.fedT < 6 and G.NewShaders and G.NewShaders()
 		and (not G.cv.ripples or G.cv.ripples:GetFloat() > 0)) and 1024 or 0
 	G.Light.Apply(mat, light, p.surf.rough, smooth + dbg + 32 * S.MatId(p.surfName) + fedW, fadeIn,
-		p.el and G.Elem and G.Elem.Word(p.el) or 0, G.ShineAt(gAge))
+		p.el and G.Elem and G.Elem.Word(p.el) or 0, G.ShineAt(gAge), enh and G.Glossy())
 	G.Light.ApplySH4(mat, light, p.albedo.x, p.albedo.y, p.albedo.z, G.AbsorbAged(p.btype or 0, ageF))
 	if not p.bumpDone then S.AssignBump(p) end
 	SetBump(mat, p)
@@ -2552,7 +2553,7 @@ function S.DrawOverlays()
 					if s.surfcoat[k] then s.surfcoat[k]:SetTexture("$texture6", fbBlurRT) end
 				end
 			end
-			ApplyPatchUniforms(mat, p, s, sw, sh, now, normalDepth, smooth, dbg, Probes, false)
+			ApplyPatchUniforms(mat, p, s, sw, sh, now, normalDepth, smooth, dbg, Probes, false, true)
 			render.SetMaterial(mat)
 			S.DrawPatchMesh(p, 0.07)
 		end
@@ -2566,7 +2567,7 @@ function S.DrawOverlays()
 			local p = enhVis[i]
 			local s = p.slot
 			local mat = s.surfcoat[p.cur]
-			ApplyPatchUniforms(mat, p, s, sw, sh, now, normalDepth, smooth, dbg, Probes, true)
+			ApplyPatchUniforms(mat, p, s, sw, sh, now, normalDepth, smooth, dbg, Probes, true, true)
 			render.SetMaterial(mat)
 			S.DrawPatchMesh(p, 0.07)
 		end
