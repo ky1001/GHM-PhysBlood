@@ -445,7 +445,7 @@ local function ReadbackRead()
 		end
 	end
 	local drips, flows = 0, 0
-	local results = {}
+	local results, edges = {}, {}
 	for _, t in ipairs(tiles) do
 		if t.kind == "albedo" then G.Surfaces.AlbedoRead(t) else
 		for y = 0, GPU.TILE - 1 do
@@ -455,6 +455,8 @@ local function ReadbackRead()
 					local v = r / 255
 					local vol = v * v * t.volNorm
 					if vol > 2.5 then results[#results + 1] = { t, vol, g / 255, b / 255, (a or 0) / 255 } end
+					-- (1.26.13) any run-off through a patch's border, however little (G.Surfaces.EdgeSeen)
+					if t.kind == "patch" and (a or 0) > 76 then edges[#edges + 1] = { t, vol, g / 255, b / 255, (a or 0) / 255 } end
 				end
 			end
 		end
@@ -482,6 +484,12 @@ local function ReadbackRead()
 		elseif G.Surfaces.patches[t.key] == t.p then
 			G.Surfaces.HandleOutflow(t.p, { res[3], res[4] }, vol, res[5])
 			flows = flows + 1
+		end
+	end
+	if G.Surfaces.EdgeSeen then
+		for _, e in ipairs(edges) do
+			local t = e[1]
+			if G.Surfaces.patches[t.key] == t.p then G.Surfaces.EdgeSeen(t.p, { e[3], e[4] }, e[2], e[5]) end
 		end
 	end
 	R.stats.readbacks = R.stats.readbacks + 1

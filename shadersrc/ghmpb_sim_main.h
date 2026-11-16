@@ -141,6 +141,22 @@ float waterPin(float dep) { return lerp(1.0, 0.3, saturate(1.0 + dep / 2.5)) * l
 #ifndef GHMPB_YIELD_ON
 #define GHMPB_YIELD_ON 0
 #endif
+// (1.26.13) an edge across a patch border is worked out by both patches, each from its own side, and the two must agree or
+// blood is lost or made there. The surface shape (concavity) and the clot state of the texel across were not known, so each
+// side used its own: a dry texel on a flat tile top across the border from a front lying in a joint was held by one side
+// and let through by the other, and the blood that left never arrived - the front stopped dead along the border (a straight
+// edge). Both sides now use the same neutral values for those across a border.
+#ifndef GHMPB_BORDER_SYM
+#define GHMPB_BORDER_SYM 1
+#endif
+// (1.26.13, as the Arma solver does it) the diagonal edges that cross a patch border are used too. Without them a dry texel
+// on the far side of a border could only be wetted by the one texel straight across, not by the two diagonal ones as
+// everywhere else (on floors the diagonals wet most easily), so a front reaching a border stalled there and the pool ended
+// in a straight line along it. Both texels of such an edge read each other through the same neighbour's export, so the
+// exchange stays symmetric; only the edge across a patch corner (two borders at once) is still left out.
+#ifndef GHMPB_BORDER_DIAG
+#define GHMPB_BORDER_DIAG 1
+#endif
 bool nbBit(float b) { return fmod(floor(C0.w / b + 0.001), 2.0) > 0.5; }
 
 // volume transfer i -> j (positive) along texel offset d (mm of texel thickness)
@@ -343,6 +359,7 @@ PS_OUTPUT main(PS_INPUT i)
 		float HJ = 0.0;
 		float nJ = 3.0, nIe = 3.0;              // neutral curvature on edges across patch borders (no aux there)
 		float kJ = kI;
+		float kIe = kI, kJe = kI, cfIe = cfI, cfJe = cfI;    // what the edge's flow works with (see GHMPB_BORDER_SYM)
 		float wJ = 0.0;
 		bool jValid = false;
 		bool blockedJ = false;
@@ -369,6 +386,7 @@ PS_OUTPUT main(PS_INPUT i)
 			jValid = fj.w > 1e-5;
 			blockedJ = fj.w < -0.5;
 			vj = sj.x > 1e-5 ? sj.zw / sj.x : float2(0, 0);
+			cfJe = cfJ;
 #if GHMPB_SIMBODY
 			float4 pj = tex2Dlod(NbL, float4(uvj, 0, 0));
 			kJ = (pj.w - 1.0) / 0.45;
@@ -378,6 +396,7 @@ PS_OUTPUT main(PS_INPUT i)
 			pinJ = jValid ? fj.z * waterPin(waterDepth(uvj)) : pinMul;
 			fFJ = (frothOn && sj.x > 1e-5) ? saturate(xj.z / sj.x) : 0.0;
 #endif
+			kJe = kJ;
 		}
 		else if (k < 4)
 		{
@@ -409,6 +428,9 @@ PS_OUTPUT main(PS_INPUT i)
 			if (!jValid) { sj = float4(0, 0, 0, 0); vj = float2(0, 0); }
 			// neither side has the other's surface noise: both use the broad lobes at the edge's midpoint (continuous across
 			// the border, so the front does not notice it)
+#if GHMPB_BORDER_SYM
+			kIe = 0.0; kJe = 0.0; cfIe = 0.0; cfJe = 0.0;
+#endif
 			float2 pm = (uv + 0.5 * d * px) / C0.xy + C12.yz;
 			float nm = ghmpb_vnoise(pm * 0.09);
 			pinIe = lerp(0.6, 1.75, nm * nm * (3.0 - 2.0 * nm)) * waterPin(waterDepth(uv + 0.5 * d * px));
@@ -417,8 +439,54 @@ PS_OUTPUT main(PS_INPUT i)
 		}
 		else
 		{
+#if GHMPB_SIMBODY || !GHMPB_BORDER_DIAG
 			// diagonal edges that cross a patch border are not used by either patch (keeps the exchange symmetric)
 			skip = true;
+#else
+			// a diagonal edge across one border (GHMPB_BORDER_DIAG): the texel across is in the neighbour on that side
+			bool xOut = uvj.x < 0.0 || uvj.x > 1.0;
+			bool yOut = uvj.y < 0.0 || uvj.y > 1.0;
+			skip = true;
+			float2 rmD = float2(0, 1);
+			bool solidD = false;
+			if (xOut && !yOut)
+			{
+				if (d.x > 0.0)
+				{
+					if (nbBit(2.0)) { sj = tex2Dlod(NbR, float4(uvj.x - 1.0, uvj.y, 0, 0)); jValid = sj.y > -0.5; skip = false; }
+					rmD = C15.zw; solidD = nbBit(32.0);
+				}
+				else
+				{
+					if (nbBit(1.0)) { sj = tex2Dlod(NbL, float4(uvj.x + 1.0, uvj.y, 0, 0)); jValid = sj.y > -0.5; skip = false; }
+					rmD = C15.xy; solidD = nbBit(16.0);
+				}
+			}
+			else if (yOut && !xOut)
+			{
+				if (d.y > 0.0)
+				{
+					if (nbBit(8.0)) { sj = tex2Dlod(NbD, float4(uvj.x, uvj.y - 1.0, 0, 0)); jValid = sj.y > -0.5; skip = false; }
+					rmD = C16.zw; solidD = nbBit(128.0);
+				}
+				else
+				{
+					if (nbBit(4.0)) { sj = tex2Dlod(NbU, float4(uvj.x, uvj.y + 1.0, 0, 0)); jValid = sj.y > -0.5; skip = false; }
+					rmD = C16.xy; solidD = nbBit(64.0);
+				}
+			}
+			blockedJ = (sj.y < -1.5) || (skip && solidD);
+			fAJ = saturate(rmD.x + rmD.y * saturate(sj.y));
+			fOJ = saturate(sj.z);
+			// the export only carries the momentum along one axis: a diagonal edge across a border takes none, on both sides
+			vj = float2(0, 0);
+			viE = float2(0, 0);
+			if (!jValid) sj = float4(0, 0, 0, 0);
+			kIe = 0.0; kJe = 0.0; cfIe = 0.0; cfJe = 0.0;
+			// (the mean of the border lobes: their noise again for the four diagonals would not fit in ps_3_0)
+			pinIe = 1.175 * waterPin(waterDepth(uv + 0.5 * d * px));
+			pinJ = pinIe;
+#endif
 		}
 		// a wall standing on the plane (the foot of a wall, a riser going up) holds the blood like a dam - unless the
 		// blood runs down into it (a run on a wall reaching the floor): then it leaves this patch onto that surface
@@ -429,7 +497,7 @@ PS_OUTPUT main(PS_INPUT i)
 			wJ = (inside && jValid) ? wJ : hj;
 			// (across a patch border neither side has the other's aux: both use plain heights, so the edge stays
 			// symmetric and conserves blood)
-			float T = edgeT(hi, hj, fi, fj, viE, vj, d, w, jValid, pinIe, pinJ, cfI, cfJ, nIe, nJ, inside ? wI : hi, wJ, kI, kJ);
+			float T = edgeT(hi, hj, fi, fj, viE, vj, d, w, jValid, pinIe, pinJ, cfIe, cfJe, nIe, nJ, inside ? wI : hi, wJ, kIe, kJe);
 			// the upslope neighbour feeds this texel's column weight
 			float up = -dot(normalize(d), gdir);
 			if (jValid && up > upBest && hj > C1.w) { upBest = up; wUp = wJ; }

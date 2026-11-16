@@ -1679,6 +1679,9 @@ function S.StepAll(dt, now)
 			else
 				mat:SetTexture(nb[5], "vgui/white")
 				if not q and (S.solidCells[nk] or 0) > now then mask = mask + nb[3] * 16 end
+				-- (1.26.13) the patch beyond is there but not ready yet (its ground is still being measured, or it waits for video
+				-- memory): the blood is held at the border for now, as by a wall, instead of running off into nothing
+				if q and (q.pendingBake or q.needSlot or not q.slot) then mask = mask + nb[3] * 16 end
 			end
 		end
 		local g = GetConVarNumber("sv_gravity") or 600
@@ -2212,6 +2215,43 @@ function S.HandleOutflow(p, uv, vol, edgeFrac)
 	S.stats.drip = S.stats.drip + 1
 	S.stats.lastDrip = lip
 	G.Particles.Hang(dripAt, dirW * 6 - N * 4, edgeVol, ent, p.oxy, p.btype)
+end
+
+-- (1.26.13, the Arma solver's rule) blood running off a patch's border into nothing brings the patch beyond that border into
+-- being at once. Before, the next patch only came once a readback (every ~0.3 s) caught more than 2.5 mm3 running off one
+-- block (S.HandleOutflow pours it there), and smaller run-off was cleared away each time: a front creeping up to a seam lost
+-- its blood there and the next patch never came, so the pool ended in a straight line along the border. The run-off below
+-- the threshold is now kept and poured on the far side once there is enough of it.
+S.EDGE_NEAR = 1 / 16
+function S.EdgeSeen(p, uv, vol, ef)
+	if not (p and p.plane and p.i and p.j and p.slot) or S.patches[p.key] ~= p then return end
+	local u, v = uv[1], uv[2]
+	local n = S.EDGE_NEAR
+	local du = u < n and -1 or (u > 1 - n and 1 or 0)
+	local dv = v < n and -1 or (v > 1 - n and 1 or 0)
+	if du == 0 and dv == 0 then return end
+	local P = S.PATCH_UNITS
+	local function ensure(di, dj)
+		if S.patches[p.plane .. "|" .. (p.i + di) .. "|" .. (p.j + dj)] then return end
+		local tu = di == 0 and u * P or (di < 0 and -1 or P + 1)
+		local tv = dj == 0 and v * P or (dj < 0 and -1 or P + 1)
+		local q = S.GetPatch(p.origin + p.U * tu + p.V * tv, p.N, true, p.albedoTex, p.surfName)
+		if q and q ~= p then
+			q.touched = CurTime()
+			if not q.tvol and not q.inherited then q.btype, q.oxy, q.inherited = p.btype, p.oxy, true end
+			G.DiagCount("patch: made by run-off at its border")
+		end
+	end
+	if du ~= 0 then ensure(du, 0) end
+	if dv ~= 0 then ensure(0, dv) end
+	if vol <= 2.5 then
+		p.edgeKeep = (p.edgeKeep or 0) + vol * (ef or 1)
+		if p.edgeKeep > 2.5 then
+			local keep = p.edgeKeep
+			p.edgeKeep = 0
+			S.HandleOutflow(p, uv, keep, 1)
+		end
+	end
 end
 
 local function CornerAt(p, x, y)
