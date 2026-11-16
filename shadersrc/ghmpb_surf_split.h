@@ -116,11 +116,18 @@ float3 ssr6(PS_INPUT i, float3 P, float3 R, float rough, out float conf)
 			float2 ruv = c.xy / c.w * float2(0.5, -0.5) + 0.5 + 0.5 * SC0.xy;
 			float2 e2 = min(ruv, 1.0 - ruv);
 			float ew = saturate(min(e2.x, e2.y) * 11.0);
+#if GHMPB_ARMA
+			// (Arma pools) the scene reflected from its quarter-res low-pass (AccT: fbblur_ps30), as the Arma hook reflects the
+			// scene from a low mip of it: read from the sharp frame, the reflection ray wandering a pixel or two between
+			// neighbouring pixels picked the floor's bright flecks one pixel at a time - the white dots on sunlit pools
+			acc += ghmpb_reflBoost(ghmpb_toLinear(tex2Dlod(AccT, float4(ruv, 0, 0)).rgb)) * ew * dw;
+#else
 			float3 t = tex2Dlod(FB, float4(ruv, 0, 0)).rgb * 2.0;
 			t += tex2Dlod(FB, float4(ruv + float2(blur, 0), 0, 0)).rgb;
 			t += tex2Dlod(FB, float4(ruv - float2(blur, 0), 0, 0)).rgb * 0.5;
 			t += tex2Dlod(FB, float4(ruv + float2(0, blur), 0, 0)).rgb * 0.5;
 			acc += ghmpb_reflBoost(ghmpb_toLinear(t * 0.25)) * ew * dw;
+#endif
 			wsum += ew * dw;
 		}
 	}
@@ -288,7 +295,15 @@ float4 main(PS_INPUT i) : COLOR
 	}
 
 	float3 slope;
+#if GHMPB_ARMA
+	// (Arma pools) the film's slope always from its texels (central differences, continuous between them), never from
+	// the screen derivatives of the bicubic depth: those are one value per 2 x 2 pixel block, so the depth's faint noise
+	// turned every block a little - the specular anti-aliasing cannot see a tilt that is constant inside the block, and
+	// the blocks that happened to face the sun lit up as white dots (the Arma hook takes its normal from the cells too)
+	if (false)
+#else
 	if (cubic)
+#endif
 	{
 		float hv = (ghmpb_visH(h, s) + ghmpb_serumOn() * (1.0 - fm.z) * h * exp(1.0 - h * 3.3333)
 		            - ghmpb_mat(1.0, 0.0).z * 0.35 * min(s, 1.0)) / 19.05;
@@ -587,7 +602,9 @@ float4 main(PS_INPUT i) : COLOR
 	// bright oxygen alone, and none smaller than a few pixels: a dome a pixel across is only a white dot in the sun - the
 	// sparkle that covered fresh pools (1.26.9d had taken these off world floors for the same reason; the 1.26.11 split
 	// shader brought them back)
-	float bubD = saturate(f.froth * 3.2) * fresh;
+	// v12: the Arma pool shader draws no bubbles at all (froth only lightens the colour). The domes read as small pits or
+	// "pore holes" in most light and the small ones glittered, so the ARMA build has none on pools.
+	float bubD = 0.0;
 	detail *= 1.0 - smoothstep(0.06, 0.16, texPerPix);
 #else
 	float bubD = saturate(max((f.oxy - 0.82) * 1.2, f.froth * 1.6) * 2.0) * fresh;
@@ -602,7 +619,11 @@ float4 main(PS_INPUT i) : COLOR
 		microFoam = bh * saturate(f.froth * 2.0) * detail * 0.18;
 	}
 
+#if GHMPB_ARMA
+	float bigD = 0.0;
+#else
 	float bigD = saturate(f.froth * 4.0) * smoothstep(0.14, 0.52, h) * (1.0 - smoothstep(0.4, 0.82, fm.z));
+#endif
 	float bubMul = 1.0;
 	[branch] if (bigD > 0.03)
 	{
@@ -690,6 +711,9 @@ float4 main(PS_INPUT i) : COLOR
 	{
 		float3 L = normalize(li == 0 ? SC11.xyz : Lf);
 		float3 rad = li == 0 ? SC12.rgb * (SC11.w * k) : flash;
+#if GHMPB_DIAG_NOSUN
+		rad *= li == 0 ? 0.0 : 1.0;   // (test build only: no sun highlight)
+#endif
 		float rl = li == 0 ? rough : saturate(rough + 0.07);
 		float3 s1 = ghmpb_specGGX(N, V, L, rad, F0s.xxx, rl);
 		float3 s2 = ghmpb_specGGX(N, V, L, rad, (F0s * 0.22).xxx, roughSubSheen) * (0.35 + 0.65 * fibrinBand);
@@ -719,7 +743,17 @@ float4 main(PS_INPUT i) : COLOR
 
 	// Unlocked full 55-deg contact-angle Meniscus Rim Glints for Sun + Flashlight + all 4 Map Lamps!
 	float slopeL = length(f.slope);
+#if GHMPB_ARMA
+	// (Arma pools) the meniscus glint only at the rim (rimW: where the depth falls off within a few pixels), as the Arma hook
+	// draws it along the outline only: inside a pool the film's slope is the faint noise of its depth's derivatives, and a 55
+	// degree tilt of the normal along that noise turned the sun into single white pixels all over a fresh pool
+	float rimG = wet * saturate((slopeL - 0.015) * 14.0) * (1.0 - cf) * rimW;
+#if GHMPB_DIAG_NOSUN
+	rimG = 0.0;   // (test build only: no meniscus glint)
+#endif
+#else
 	float rimG = wet * saturate(slopeL * 14.0) * (1.0 - cf);
+#endif
 	[branch] if (rimG > 0.01)
 	{
 		float3 Nr = normalize(Nb - f.slope / max(slopeL, 1e-5) * (1.43 * saturate(slopeL * 10.0)));
