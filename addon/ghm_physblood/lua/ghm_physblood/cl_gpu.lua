@@ -400,6 +400,11 @@ end
 -- of world blood is 1.5x (raised rims). Bodies are not changed
 G.THICK_POOLS_PIN, G.THICK_POOLS_RELIEF = 1.8, 1.5
 function G.ThickPools() return G.cv.thickpools ~= nil and G.cv.thickpools:GetBool() end
+-- (Arma pools v15b) world floors pin and hold blood as the Arma solver does: a pool's edge stands at (0.5 + 2.2 pin) mm on
+-- each surface (1.3 on sealed floors, 1.6 on concrete, 2 on soil, 2.7 on sand; GMod's stood at about 1.1 mm on the
+-- construct tiles - pools spread thin and wide and looked flat), so the base pinning goes with that height squared (the
+-- sim's front stands at the square root of its pinning); and moving blood leaves the Arma film behind (1.6 x hret)
+G.ARMA_POOLS, G.ARMA_PIN_K = true, 0.2
 function GPU.SimParams(mat, sf, size, dt, mask, voidFlag, ox, oy, hf, parity, water, el, soakK, fed)
 	local tauInv = G.DryMult(sf) / G.DryTime()
 	local thick = G.cv.thickness:GetFloat()
@@ -423,7 +428,12 @@ function GPU.SimParams(mat, sf, size, dt, mask, voidFlag, ox, oy, hf, parity, wa
 	fed = math.Clamp(fed or 0, 0, 1)
 	if fed > 0 then muM, pinM = muM * (1 - 0.25 * fed), pinM * (1 - 0.38 * fed) end
 	GPU.SetC(mat, 0, 1 / size, 1 / size, dt, mask or 0)
-	GPU.SetC(mat, 1, sf.mu * visc * muM * (floorFlow and 0.58 or 1), sf.pin * pinM * (floorFlow and 0.52 or 1), sf.hret, sf.hdry)
+	local pinB, hretB = sf.pin * pinM * (floorFlow and 0.52 or 1), sf.hret
+	if floorFlow and G.ARMA_POOLS then
+		local fr = 0.5 + 2.2 * sf.pin
+		pinB, hretB = pinM * G.ARMA_PIN_K * fr * fr, math.max(sf.hret, 0.02) * 1.6
+	end
+	GPU.SetC(mat, 1, sf.mu * visc * muM * (floorFlow and 0.58 or 1), pinB, hretB, sf.hdry)
 	GPU.SetC(mat, 2, sf.lift * math.sqrt(thick), sf.liftk, tauInv * (sf.dryk or 1) * dryM, sf.kabs * absM * G.SoakMult() * (soakK or 1))
 	GPU.SetC(mat, 3, sf.cap, sf.pressPin * (floorFlow and 0.55 or (world and 1.35 or 1)), 0.5, 0.5)
 	local rate = G.cv.coag:GetBool() and (4.8 / G.CoagTime()) or 0

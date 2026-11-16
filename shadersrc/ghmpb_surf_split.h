@@ -295,15 +295,33 @@ float4 main(PS_INPUT i) : COLOR
 	}
 
 	float3 slope;
+	float rimW;
 #if GHMPB_ARMA
 	// (Arma pools) the film's slope always from its texels (central differences, continuous between them), never from
 	// the screen derivatives of the bicubic depth: those are one value per 2 x 2 pixel block, so the depth's faint noise
 	// turned every block a little - the specular anti-aliasing cannot see a tilt that is constant inside the block, and
 	// the blocks that happened to face the sun lit up as white dots (the Arma hook takes its normal from the cells too)
-	if (false)
+	{
+		// (v17) the four texels read inside this patch only (a read past its border met texels that are not this pool's)
+		float2 lo = 0.5 * tx, hi = 1.0 - 0.5 * tx;
+		float hL0 = fetchFilm(clamp(uv - float2(tx, 0), lo, hi), tx, false).x, hR0 = fetchFilm(clamp(uv + float2(tx, 0), lo, hi), tx, false).x;
+		float hU0 = fetchFilm(clamp(uv - float2(0, tx), lo, hi), tx, false).x, hD0 = fetchFilm(clamp(uv + float2(0, tx), lo, hi), tx, false).x;
+		// (Arma pools v15) the slope of the real depth, not of the visual height: ghmpb_visH saturates at 0.55 mm, so a 2 mm
+		// pool rose only half a mm at its rim - a flat sheet with a soft bevel, no thickness to it. The Arma meniscus rises the
+		// full depth hp over L = hp / 0.92 (clamped to 0.3 - 2.3 mm): about the width of one or two texels here
+		float dhdu = (hR0 - hL0) * 0.5 / tx / 19.05;
+		float dhdv = (hD0 - hU0) * 0.5 / tx / 19.05;
+		slope = dhdu * Tw / max(dot(Tw, Tw), 1e-8) + dhdv * Bw / max(dot(Bw, Bw), 1e-8);
+		// (v17) the rim is where a texel next to this one is (nearly) dry - the meniscus. A step in depth inside the pool (two
+		// patches not quite level, a texel fed a little more) was taken for a rim by the relative-slope test and drew a sharp,
+		// glinting crease line across the pool once the slope came from the real depth
+		rimW = 1.0 - smoothstep(0.15, 0.5, min(min(hL0, hR0), min(hU0, hD0)) / max(h, 0.02));
+	}
+	// (Arma pools) deep inside a pool the film's own relief sinks in further (gpb.html: x 0.08 under a pool): the middle of a
+	// pool is a level, smooth liquid surface; the rim keeps its full slope
+	slope *= lerp(lerp(0.2, 0.08, smoothstep(0.3, 1.2, h)), 1.0, rimW);
 #else
 	if (cubic)
-#endif
 	{
 		float hv = (ghmpb_visH(h, s) + ghmpb_serumOn() * (1.0 - fm.z) * h * exp(1.0 - h * 3.3333)
 		            - ghmpb_mat(1.0, 0.0).z * 0.35 * min(s, 1.0)) / 19.05;
@@ -317,12 +335,7 @@ float4 main(PS_INPUT i) : COLOR
 		float dhdv = (ghmpb_visH(hD0, s) - ghmpb_visH(hU0, s)) * 0.5 / tx / 19.05;
 		slope = dhdu * Tw / max(dot(Tw, Tw), 1e-8) + dhdv * Bw / max(dot(Bw, Bw), 1e-8);
 	}
-	float rimW = smoothstep(0.08, 0.3, length(float2(ddx(h), ddy(h))) / ((length(float2(ddx(uv.x), ddy(uv.x))) / tx + 1e-4) * max(h, 0.02)));
-#if GHMPB_ARMA
-	// (Arma pools) deep inside a pool the film's own relief sinks in further (gpb.html: x 0.08 under a pool): the middle of a
-	// pool is a level, smooth liquid surface; the rim keeps its full slope
-	slope *= lerp(lerp(0.2, 0.08, smoothstep(0.3, 1.2, h)), 1.0, rimW);
-#else
+	rimW = smoothstep(0.08, 0.3, length(float2(ddx(h), ddy(h))) / ((length(float2(ddx(uv.x), ddy(uv.x))) / tx + 1e-4) * max(h, 0.02)));
 	slope *= lerp(0.2, 1.0, rimW);
 #endif
 
@@ -499,6 +512,38 @@ float4 main(PS_INPUT i) : COLOR
 
 		float hideK = smoothstep(0.02, 0.3, h);
 		col = ghmpb_filmDiffuse(lerp(fbRefr, E * albedo, hideK), E, f, q, sp, SC18.w, 1.0);
+#if GHMPB_ARMA
+		// (Arma pools v15) GHM: "colour too dark / brown, no visible depth". The wet blood is drawn as the Arma composite draws it
+		// (ghm_decals.cpp kPsComp): a two-flux layer with the real depth in mm. Green and blue die within a tenth of a mm, red
+		// goes far: the light that comes back is the layer's own scatter (Rinf, saturating with depth and lost again in the
+		// deep middle) plus what crosses it twice (Tr, longer at a slant: n = 1.35). Past 0.04 - 0.25 mm the layer is opaque:
+		// the floor's pattern is gone, its light kept as from an even, light ground (0.68). Thin rims and runs come out a
+		// bright ruby, a 2 mm pool a deep red, never the near-black maroon of the Kubelka-Munk layers + the 1.26.12 deep-pool
+		// darkening. The dried stain and crust keep the GMod look (wet fades it in)
+		// The light is taken as Arma takes it (E = the scene's luminance / 0.36, softly compressed; GMod's light colour kept):
+		// the Arma colours were set with that light. GMod's irradiance (framebuffer / the floor texture's mean) came out up to
+		// twice as bright on light floors with dark grout, and the blood read as orange paint
+		// (debug views keep the GMod output; the debug mode decoded here, tied to the shaded colour - the global kept from the
+		// top of the shader took a temp register through all of it and the shader ran out of them)
+		float w2a = max(SC2.w, -col.g);
+		w2a = w2a - 1024.0 * floor(w2a / 1024.0 + 1e-4);
+		[branch] if (floor(frac(w2a / 32.0) * 8.0 + 0.01) < 0.5)
+		{
+			float hw = hL;
+			// (the blurred scene read again here from the pixel position: kept alive through the layers above, it ran the
+			// shader out of temp registers)
+			float lEA = ghmpb_luma(ghmpb_toLinear(tex2Dlod(ProbeT, float4((i.vpos + 0.5) * SC0.xy, 0, 0)).rgb)) / 0.36;
+			float3 EA = E * (lEA / (1.0 + 0.35 * lEA) / max(ghmpb_luma(E), 1e-4));
+			float oxyA = saturate(saturate(f.oxy) * (1.0 - 0.85 * cf) + (nv - 0.5) * 0.2 * fresh);
+			float3 kap = lerp(float3(0.84, 12.0, 17.0), float3(0.40, 10.0, 15.0), oxyA);
+			float3 Rinf = lerp(float3(0.133, 0.028, 0.014), float3(0.233, 0.040, 0.020), oxyA) * exp(-0.22 * hw) * (1.0 - exp(-kap * hw));
+			float nvT = sqrt(1.0 - (1.0 - NoV * NoV) / 1.82);
+			float3 Tr = exp(-kap * (hw * (1.0 + 1.0 / max(nvT, 0.2))));
+			float opq = smoothstep(0.04, 0.25, hw);
+			float3 colA = (1.0 - sp.Fr) * (EA * (Rinf + Tr * (0.68 * opq)) + Tr * ((1.0 - opq) * fbRefr));
+			col = lerp(col, colA, wet);
+		}
+#endif
 
 		// World heat char darkening on scorched crusts (unlocked from model-only budget cap)
 		float chr = ghmpb_char() * (1.0 - wet * 0.8);

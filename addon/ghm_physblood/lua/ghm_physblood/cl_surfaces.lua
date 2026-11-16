@@ -773,6 +773,8 @@ local function ForceBake(p)
 	local mid = G.SurfaceMatId[p.surfName or "sealed"] or 0
 	local strength = math.Clamp(G.SurfaceMatValue(mid, "relief") / 0.9, 0.15, 1)
 	GPU.SetC(s.pforce, 2, p.i * s.res, p.j * s.res, s.res, kind > 0 and (kind + 0.99 * strength) or 0)
+	-- (Arma pools v15) the surface's roughness: the Arma ground relief and pinning scale with it (pforce_ps30, GHMPB_ARMA_BED)
+	GPU.SetC(s.pforce, 4, (p.surf and p.surf.rough) or 0.5, 1, 0, 0)
 	p.forceDirty = nil
 	render.PushRenderTarget(s.force)
 	render.Clear(0, 0, 0, 0)

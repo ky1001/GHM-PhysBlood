@@ -81,9 +81,11 @@
 #define GHMPB_ARMA 0
 #endif
 #if GHMPB_ARMA && GHMPB_WORLD
-// the steepest tilt a pool's surface may take (tan, ~22 degrees) on smooth ground / on the roughest ground
-#define GHMPB_ARMA_MN 0.4
-#define GHMPB_ARMA_MNR 0.16
+// the steepest tilt a pool's surface may take on smooth ground / on the roughest ground (v15: the Arma meniscus' own edge
+// slope s0 = 2 sin(theta / 2): 0.92 on stone, 0.68 on soil - was 0.4 / 0.16, which with the saturated visual height left a
+// 2 mm pool a flat sheet; the rim has to turn to show a pool's thickness)
+#define GHMPB_ARMA_MN 0.92
+#define GHMPB_ARMA_MNR 0.68
 // meniscus: how strongly the tilt (1 - N.Nb) counts as rim, and how much the rim darkens the wet blood
 #define GHMPB_RIMK 17.0
 #define GHMPB_RIMDARK 0.45

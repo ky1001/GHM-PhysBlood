@@ -9,6 +9,7 @@
 //   coordinate at the patch's corner u, v)   c2 = (global texel offset of the patch x, y, patch resolution, the surface's
 //   normal map: kind (0 none, 1 normal map, 2 ssbump) + 0.99 * strength)   c3 = d (surface texture coordinate) / d (patch
 //   uv): (du/du, du/dv, dv/du, dv/dv)   s1 = the surface's normal map (1.21.0)
+//   c4 = (the surface's roughness, 1) - GHMPB_ARMA_BED (Arma pools v15)
 // out = (bed height cm, curvature: + concave (joint bottoms, inside corners) / - convex (edges, ridges),
 //        surface pin noise (the contact-line pinning multiplier of the texel, see pinNoise in ghmpb_sim_main.h - baked
 //        here once instead of being evaluated for 9 texels every step), texel size cm)
@@ -23,6 +24,29 @@ float4 C0 : register(c0);
 float4 C1 : register(c1);
 float4 C2 : register(c2);
 float4 C3 : register(c3);
+#if GHMPB_ARMA_BED
+// c4 = (the surface's roughness 0..1 (G.Surface rough), 1 = set)
+float4 C4 : register(c4);
+// (Arma pools v15) gradient noise with no axis to it (gpb_pool.cpp gnoise): value noise on a lattice gives pools square lobes
+float ghmpb_gn(float2 x, float sd)
+{
+	float2 i = floor(x), f = frac(x);
+	float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	float4 a = 6.2831853 * float4(ghmpb_hash12(i + sd), ghmpb_hash12(i + float2(1.0 + sd, sd)),
+	                              ghmpb_hash12(i + float2(sd, 1.0 + sd)), ghmpb_hash12(i + (1.0 + sd)));
+	float4 sn, cs;
+	sincos(a, sn, cs);
+	float va = cs.x * f.x + sn.x * f.y, vb = cs.y * (f.x - 1.0) + sn.y * f.y;
+	float vc = cs.z * f.x + sn.z * (f.y - 1.0), vd = cs.w * (f.x - 1.0) + sn.w * (f.y - 1.0);
+	return lerp(lerp(va, vb, u.x), lerp(vc, vd, u.x), u.y);
+}
+// two octaves, the second turned 72 degrees and 2.13 x finer (gpb_pool.cpp fbmIso): about -0.6..0.6, spread 0.16, x in metres
+float ghmpb_fbmIso(float2 x, float lam, float sd, float gain)
+{
+	float2 r2 = float2(0.30902 * x.x - 0.95106 * x.y, 0.95106 * x.x + 0.30902 * x.y) * (2.13 / lam);
+	return (ghmpb_gn(x / lam, sd) + gain * ghmpb_gn(r2, sd + 7.31)) / (1.0 + gain);
+}
+#endif
 // value noise of (x) rotated by a, at scale sc, offset o (the constants fold at compile time)
 float ghmpb_vr(float2 x, float sc, float a, float o)
 {
@@ -123,6 +147,49 @@ float4 main(PS_INPUT i) : COLOR
 	float sl = length(gt) / max(length(gw), 1e-3);
 	float flo = 1.0 - smoothstep(0.12, 0.35, sl);
 	pin = lerp(pin, 0.75 + 0.6 * nf * nf * (3.0 - 2.0 * nf), flo);
+#if GHMPB_ARMA_BED
+	// (Arma pools v15) GHM: pools "spread as a round puddle" and do not behave like the Arma ones. The ground and the pinning
+	// of the Arma solver (gpb_pool.cpp setBed), in metres, world-anchored (continuous across patches):
+	//   bed: a micro relief (lambda 0.20 m, +-(0.4 + 1.4 rough) mm), a broad swell (lambda 1.10 m, +-(1.6 + 2.4 rough) mm) a
+	//     pool drifts along and pushes lobes into, and ridged valleys (the zero lines of a third noise, 1 mm x rough deep)
+	//     that blood finds and follows as tendrils
+	//   pin: spread lognormally in lobes of 5 - 20 cm (exp(0.32 zp)), drawn out along the fall line on slopes (lanes of easy
+	//     and hard wetting a few cm apart: a front running downhill breaks into fingers), sparse strong pins (a grain, a pit:
+	//     7 cm grid, 10 - 35 % of the cells, 1.2 - 2.8 cm) the line wraps round, less in the valleys. Arma's front height
+	//     goes with pinF, the sim's with the square root of its pin: pin = pinF^2
+	// Steep walls keep the GMod relief and pinning (runs take over there)
+	float rough = C4.y > 0.5 ? saturate(C4.x) : 0.5;
+	float2 m = q * 0.01905;
+	float nRel = ghmpb_fbmIso(m, 0.20, 1.0, 0.5), nSw = ghmpb_fbmIso(m, 1.10, 2.0, 0.5);
+	float cr = saturate(1.0 - abs(ghmpb_fbmIso(m, 0.55, 3.0, 0.5)) * 16.0);
+	cr *= cr;
+	float bedA = (nRel * 2.0 * (0.0004 + 0.0014 * rough) + nSw * 2.0 * (0.0016 + 0.0024 * rough) - cr * 0.0010 * rough) / 0.01905;
+	float an = saturate((sl - 0.02) / 0.08);
+	float zp = ghmpb_fbmIso(m, 0.20, 4.0, 0.55) / 0.19;
+	[branch] if (an > 0.0)
+	{
+		float2 dd = gt / max(length(gt), 1e-4);
+		float2 la = float2(dot(m, float2(-dd.y, dd.x)), dot(m, dd) * (1.0 - 0.85 * an));
+		zp = lerp(zp, ghmpb_fbmIso(la, 0.14, 5.0, 0.5) / 0.19 * 1.25, an);
+	}
+	float pinF = exp((0.32 + 0.45 * an) * zp - 0.05);
+	float2 gq = floor(m / 0.07);
+	float best = 0.0, chance = 0.10 + 0.25 * rough;
+	[unroll] for (int k = 0; k < 9; k++)
+	{
+		float2 c = gq + float2(fmod(k, 3) - 1.0, floor(k / 3.0) - 1.0);
+		float2 dc = m - (c + float2(ghmpb_hash12(c + 83.1), ghmpb_hash12(c + 12.9))) * 0.07;
+		float rr = 0.012 + 0.016 * ghmpb_hash12(c + 57.3);
+		float g = exp(-dot(dc, dc) / (rr * rr));
+		best = max(best, ghmpb_hash12(c + 41.7) < chance ? g : 0.0);
+	}
+	pinF *= (1.0 + 0.9 * best) * (1.0 - 0.25 * cr);
+	pinF = clamp(pinF, 0.4, 2.2);
+	float wA = 1.0 - smoothstep(0.6, 0.85, sl);
+	pin = lerp(pin, pinF * pinF, wA);
+	micro = lerp(micro, bedA * C0.w, wA);
+	if (bk > 0.5) pin *= 1.0 + 0.5 * bStr * saturate(length(tilt) * 2.0);
+#else
 	// (1.26.9c) floors do not hold blood the same everywhere (contact-angle hysteresis: a pool only creeps once its weight
 	// along the fall beats the surface's grip on its edge, so a small pool never moves and a big one may): world-continuous
 	// areas (~1-2 m) of dusty, porous or rough floor grip the edge up to 1.7 x harder - pools there stay round where they
@@ -145,6 +212,7 @@ float4 main(PS_INPUT i) : COLOR
 		float ln = 0.75 * ghmpb_vnoise(float2(across * 0.22, along * 0.035)) + 0.25 * ghmpb_vnoise(float2(across * 0.5 + 5.1, along * 0.07 + 1.7));
 		pin *= lerp(1.0, lerp(0.55, 1.7, ln * ln * (3.0 - 2.0 * ln)), laneW);
 	}
+#endif
 	if (bed.y > 0.5) return float4((bed.x + micro) * GHMPB_UNITS_TO_CM, curv, pin, C1.y);
 	return (bed.y > 0.2) ? float4(0, 0, 0, -1) : float4(0, 0, 0, 0);
 }

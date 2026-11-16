@@ -552,6 +552,23 @@ float4 main(PS_INPUT i) : COLOR
 		// (1.25.0: all of it under thick blood - with the opaque layers of ghmpb_filmDiffuse a pool shows nothing of the floor)
 		float hideK = smoothstep(0.02, 0.3, h);
 		col = ghmpb_filmDiffuse(lerp(fb, E * albedo, hideK), E, f, q, sp, SC18.w, 1.0);
+#if GHMPB_ARMA
+		// (Arma pools v15b) the wet blood in the Arma colours, as the live pool draws it (ghmpb_surf_split.h): a settled pool
+		// baked into the aftermath kept the Kubelka-Munk maroon and changed colour the moment it settled
+		[branch] if (gDbg < 0.5 && q.hL > 0.003)
+		{
+			float hw = q.hL;
+			float oxyA = saturate(f.oxy) * (1.0 - 0.85 * q.cf);
+			float3 kap = lerp(float3(0.84, 12.0, 17.0), float3(0.40, 10.0, 15.0), oxyA);
+			float3 Rinf = lerp(float3(0.133, 0.028, 0.014), float3(0.233, 0.040, 0.020), oxyA) * exp(-0.22 * hw) * (1.0 - exp(-kap * hw));
+			float NoVa = saturate(dot(sp.N, sp.V));
+			float3 Tr = exp(-kap * (hw * (1.0 + 1.0 / max(sqrt(1.0 - (1.0 - NoVa * NoVa) / 1.82), 0.2))));
+			float opq = smoothstep(0.04, 0.25, hw);
+			float lE = ghmpb_luma(fbS) / 0.36;
+			float3 EA = (lE / (1.0 + 0.35 * lE)) * E / max(ghmpb_luma(E), 1e-4);
+			col = lerp(col, (1.0 - sp.Fr) * (EA * (Rinf + Tr * (0.68 * opq)) + Tr * ((1.0 - opq) * fb)) + sp.col, smoothstep(0.003, 0.03, hw));
+		}
+#endif
 		// boiling / acid foam on the wet blood (1.17.0; here, after the film shading, which is at the ps_3_0 register
 		// limit on world patches): bubbles swelling and bursting, brownish froth (yellow-green with acid)
 #if !GHMPB_STATIC
