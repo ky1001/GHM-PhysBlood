@@ -720,7 +720,8 @@ function W.OnHit(ent, pos, dir, dmg, dmgtype, hitgroup, fatal, attacker, retry, 
 				count = math.floor(16 * k * m + 0.5), speedMin = 50 * speed, speedMax = (150 + 30 * k) * speed, elMin = 15, elMax = 60,
 				r0 = 0.7 * cv.sSize:GetFloat(), spread = 0.7, radius = 2, owner = ent, oxy = rox * 0.8, btype = btype, ownerGrace = 0.15 })
 		end
-		if onFloor then
+		-- (1.26.13) the pool it pours onto the floor only with ghmpb_ragdoll_impact_pool (GHM: off - the splash of drops stays)
+		if onFloor and cv.smashpool and cv.smashpool:GetBool() then
 			G.Surfaces.Impact(ftr.HitPos, ftr.HitNormal, vector_origin, 3, 30000 * k * math.min(S, 1.5), 1, 0, 1, 0, ftr, rox * 0.8, btype)
 		end
 		if G.VAT then G.VAT.OnBlunt(surf, nrm, dir, S * k, btype, ent, bone) end

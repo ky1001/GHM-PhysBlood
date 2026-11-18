@@ -51,6 +51,13 @@ without the floor's light.
 
 **Pool detail.** Cazanu's pool detail (used with permission) adds a stronger relief: x 4.5, at most 0.7 (was x 3 / 0.5).
 
+**No more glitter.** GHM: the blood "glitters" - single white pixels and grain over every stain, and stains a few metres
+away turned flat white or black with dark specks. The pool detail sits in a render target whose lower mip levels the driver
+makes (auto mip-map) or not, and on GHM's PC they were wrong: a stain far enough away to read them got a random normal per
+pixel, or the same strongly tilted one over the whole stain. The detail is now read from the top level only and fades out
+before a pixel spans two of its texels (it showed up to twelve). It shows within about a metre or two of the eye, where it
+has its full relief. `surfbase_ps30`, `surfcoat_ps30`, `surfstatic_ps30`.
+
 ## Floor spray
 GHM and players found one bullet's floor spray "cartoony": an even star of long streaks all pointing away from the hit.
 `W.RadialStreaks` now throws:
@@ -61,6 +68,12 @@ GHM and players found one bullet's floor spray "cartoony": an even star of long 
 Drop sizes follow a power law (many specks of a few tenths of a mm, a few drops of 2 mm). Twice the drops of the old ring
 but far fewer tails, about as many stains in all; fewer with less detail (quality setting, slow frames, big fights).
 Settings: "Floor spray round hits near the floor" (`ghmpb_splat_radial`).
+
+## Bodies that hit something hard
+GHM: "disable bloodpooling on impact for ragdolls". A dead body that hits something hard (a long fall, a hard throw:
+150 damage or more) poured a pool onto the floor under it. That pool is now off by default: the splash of drops stays.
+Settings, Collisions: "Pool under a body that hits something hard" (`ghmpb_ragdoll_impact_pool`, 0 / 1).
+`ghmpb_physics_blood 0` still turns off all blood from physics impacts.
 
 ## Performance
 Players: "FPS drops to 20 when hitting NPCs and recovers very slowly".
@@ -83,9 +96,9 @@ byte-identical), ps_3_0.
 |---|---|---|
 | `simfloor_ps30` | new: floors, Arma edges, slope caps | 3856 |
 | `sim_ps30` | unchanged (walls, steep slopes) | 3918 |
-| `surfbase_ps30` | Arma pool colour, opaque blood, pool detail relief | 2857 |
-| `surfcoat_ps30` | pool detail relief | 3418 |
-| `surfstatic_ps30` | Arma pool colour, opaque blood, pool detail relief | 3906 |
+| `surfbase_ps30` | Arma pool colour, opaque blood, pool detail relief, no glitter | 2857 |
+| `surfcoat_ps30` | pool detail relief, no glitter | 3417 |
+| `surfstatic_ps30` | Arma pool colour, opaque blood, pool detail relief, no glitter | 3915 |
 | `surface_ps30` | unchanged | 3986 |
 | `pforce_ps30` | Arma floor relief and pinning (from the v15-v17 tests) | 1861 |
 
@@ -94,6 +107,7 @@ v15 `ghmpb_shade.h`: too many temp registers - to fix before the body shaders ch
 unchanged and has no floor build: there floors keep `sim_ps30` and their old settings.
 
 ## Tests
-- `tests/mp_mock/test_client_stepgroups.lua` (new): group stepping, step length cap, shared parity, joining. All other mock
-  tests give the same results as 1.26.12.
+- `tests/mp_mock/test_client_stepgroups.lua` (new): group stepping, step length cap, shared parity, joining.
+- `tests/mp_mock/test_client_corpse_impact.lua`: no pool under a smashed body by default, a pool with
+  `ghmpb_ragdoll_impact_pool 1`. All other mock tests give the same results as 1.26.12.
 - In game: (to fill in)

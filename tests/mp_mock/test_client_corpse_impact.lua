@@ -68,12 +68,19 @@ W.OnHit(b, Vector(50, 0, 10), Vector(0, 0, -1), 80, crush, 0, false, nil)
 check(bodyImpacts >= 1, "a hard impact on a clean corpse bleeds (" .. bodyImpacts .. " body stamps)")
 check(#W.Body(b).wounds >= 1, "and leaves a wound there (later bumps bleed too)")
 
--- smashed by a long fall: a burst and a pour onto the floor
+-- smashed by a long fall: a burst; the pour onto the floor only with ghmpb_ragdoll_impact_pool (1.26.13: off by default)
+check(G.cv.smashpool and not G.cv.smashpool:GetBool(), "the pool under a smashed body is off by default")
 local c = Rag(100)
 local s0, w0 = sprays, world
 W.OnHit(c, Vector(100, 0, 10), Vector(0, 0, -1), 400, crush, 0, false, nil)
 check(sprays > s0, "smashed by a fall: it bursts open (" .. (sprays - s0) .. " sprays)")
-check(world > w0, "and blood pours onto the floor under it")
+check(world == w0, "and no pool under it")
+G.cv.smashpool:SetBool(true)
+local c2 = Rag(110)
+local w1 = world
+W.OnHit(c2, Vector(110, 0, 10), Vector(0, 0, -1), 400, crush, 0, false, nil)
+check(world > w1, "with ghmpb_ragdoll_impact_pool 1, blood pours onto the floor under it")
+G.cv.smashpool:SetBool(false)
 -- (1.24.0) a burst all round from the floor under it, thrown up and out - not skimming the floor in one direction
 check(burst and burst.up and burst.up.z > 0.9 and burst.elMin >= 10 and burst.elMax <= 70 and burst.count >= 16,
 	"the burst leaves all round, up and out from the floor (" .. tostring(burst and burst.count) .. " drops)")

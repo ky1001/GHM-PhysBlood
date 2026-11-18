@@ -940,6 +940,7 @@ function M.Build(frame)
 	f = Form(t, "Collisions")
 	Slider(f, "Blood from physics impacts", "ghmpb_physics_blood", 0, 3, 2)
 	Slider(f, "Cooldown per body (s)", "ghmpb_physics_cooldown", 0.1, 10, 1)
+	Check(f, "Pool under a body that hits something hard", "ghmpb_ragdoll_impact_pool")
 	f:ControlHelp("Stops piles of thrown, dropped or colliding bodies from spraying blood on every bump. Corpses bleed much less from collisions and never start new bleeding from them. 0 = no blood from collisions.")
 
 	t = Tab(sheet, "Elements", "icon16/lightning.png")

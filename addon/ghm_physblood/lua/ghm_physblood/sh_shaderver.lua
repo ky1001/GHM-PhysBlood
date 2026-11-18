@@ -25,7 +25,7 @@ GHMPB.ShaderPack = {
 		reduce_ps30 = 1036, reduce_ps50 = 1791, screen_ps30 = 3448, sim_ps30 = 9753,
 		sim_ps50 = 42367, simbody_ps30 = 7672, simbody_ps50 = 35741, simfloor_ps30 = 9319,
 		stamp_ps30 = 9841, stamp_ps50 = 33254, surface_ps30 = 14717, surface_ps50 = 44550,
-		surfbase_ps30 = 10692, surfcoat_ps30 = 11829, surfstatic_ps30 = 14514, surfstatic_ps50 = 40886,
+		surfbase_ps30 = 10767, surfcoat_ps30 = 11895, surfstatic_ps30 = 14431, surfstatic_ps50 = 40886,
 		unwrap_vs30 = 654, unwrap_vs50 = 861, world_vs30 = 753, world_vs50 = 1308,
 		worlddust_vs30 = 753, worlddust_vs50 = 1308,
 	},

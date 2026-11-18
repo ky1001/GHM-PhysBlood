@@ -165,6 +165,8 @@ if CLIENT then
 		fleshbleed   = C("ghmpb_flesh_bleed", "1", "GHM FLESH: how much a stump bleeds (multiplier)", 0, 3),
 		physblood    = C("ghmpb_physics_blood", "1", "Blood from physics impacts: thrown, dropped or colliding bodies (multiplier, 0 = none)", 0, 3),
 		physcd       = C("ghmpb_physics_cooldown", "1", "Seconds between physics-impact bleeds on the same body", 0.1, 10),
+		-- (1.26.13) GHM: "disable bloodpooling on impact for ragdolls" - off by default
+		smashpool    = C("ghmpb_ragdoll_impact_pool", "0", "A pool under a body that hits something hard (a long fall, a hard throw): 1 = on, 0 = only the splash of drops", 0, 1),
 		unevenness   = C("ghmpb_floor_unevenness", "1", "Micro relief of floors and walls (a few mm): pools on floors fill its shallow dips and worn grooves and grow lobes, bays and dry islands; runs on walls meander (0 = perfectly flat, round pools)", 0, 3),
 		poolsize     = C("ghmpb_pool_size", "1", "How much blood a dying body loses into its pool (multiplier)", 0, 5),
 		bloodvol     = C("ghmpb_blood_volume", "4000", "Blood a human body can lose in total (ml); other creatures scale with their size", 500, 20000),
