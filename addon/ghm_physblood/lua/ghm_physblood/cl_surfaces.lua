@@ -1879,10 +1879,68 @@ function S.UpdateAgeGroups(now)
 		sw[r] = (sw[r] or 0) + w
 		sb[r] = (sb[r] or 0) + born[i] * w
 	end
+	-- (Arma pools v18) the same groups share one light (S.PoolLight)
+	S.lightGen = (S.lightGen or 0) + 1
+	local lg = {}
 	for i = 1, #list do
 		local r = find(i)
 		list[i].groupBorn = sb[r] / sw[r]
+		local gid = S.lightGen .. ":" .. r
+		local m = lg[gid]
+		if not m then m = {} lg[gid] = m end
+		m[#m + 1] = list[i]
+		list[i].lightGroup = gid
 	end
+	S.lightGroups = lg
+	S.poolLight = {}
+end
+
+-- (Arma pools v18) GHM: a lighter square in the pool. Each square took its light from one point 4 u above its own centre
+-- (G.Light.Get: the engine's light there in six directions, and a trace to the sun). Under and next to a body those points
+-- disagree - one is in the body's shadow or inside the head, the next is not - and the coat pass scales the sun's and the
+-- lamps' highlights with them, so one square of a pool shone (a lighter, glossier square with straight edges) or went dull.
+-- The squares of one pool (an age group: touching squares of about the same age) now share one light: the mean of their
+-- squares' samples. Where the light really changes inside the pool the shaders still see it per pixel (the scene's own
+-- brightness, E, against that light: k in the coat pass), as the Arma shader takes its shadows from the scene
+local function MeanLight(grp)
+	local n, sv = 0, 0
+	local r, g, b = { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }
+	local dir, col, amb, sc = Vector(0, 0, 0), Vector(0, 0, 0), Vector(0, 0, 0), Vector(0, 0, 0)
+	local sd, pos
+	for _, m in ipairs(grp) do
+		local pp = m.probePos or (m.center and m.N and (m.center + m.N * 4))
+		if pp then
+			local li = G.Light.Get(m, pp, 0.5)
+			if li and li.r then
+				n = n + 1
+				for c = 1, 4 do r[c] = r[c] + li.r[c] g[c] = g[c] + li.g[c] b[c] = b[c] + li.b[c] end
+				dir:Add(li.dir) col:Add(li.col) amb:Add(li.amb) sc:Add(li.sunCol or vector_origin)
+				sv = sv + (li.sunVis or 0)
+				sd = sd or li.sunDir
+				pos = pos or pp
+			end
+		end
+	end
+	if n == 0 then return nil end
+	local k = 1 / n
+	for c = 1, 4 do r[c], g[c], b[c] = r[c] * k, g[c] * k, b[c] * k end
+	if dir:LengthSqr() < 1e-8 then dir = Vector(0.3, 0.2, 0.93) end
+	dir:Normalize()
+	return { r = r, g = g, b = b, dir = dir, col = col * k, amb = amb * k, sunDir = sd or Vector(0, 0, 1), sunVis = sv * k,
+		sunCol = sc * k, t = RealTime(), pos = pos }
+end
+function S.PoolLight(p, maxAge)
+	local gid = p.lightGroup
+	local grp = gid and S.lightGroups and S.lightGroups[gid]
+	if not grp or #grp < 2 then return G.Light.Get(p, p.probePos, maxAge) end
+	local now = RealTime()
+	S.poolLight = S.poolLight or {}
+	local e = S.poolLight[gid]
+	if e and now - e.t < (maxAge or 0.3) then return e.info end
+	local info = MeanLight(grp)
+	if not info then return G.Light.Get(p, p.probePos, maxAge) end
+	S.poolLight[gid] = { info = info, t = now }
+	return info
 end
 
 cvars.AddChangeCallback("ghmpb_floor_unevenness", function()
@@ -2481,7 +2539,7 @@ function S.DrawStatic()
 				local mat = AftMat(a.aft)
 				local light = a.dLight
 				if not light or rt - a.dLightT > 0.5 then
-					light = LightGet(a, a.probePos, 0.5)
+					light = S.PoolLight(a, 0.5)
 					a.dLight, a.dLightT = light, light.t or rt
 				end
 				local fq = math.floor(fade * 128 + 0.5)
@@ -2531,7 +2589,7 @@ S.POOL_FADEIN = 0.55
 local enhVis = {}
 
 local function ApplyPatchUniforms(mat, p, s, sw, sh, now, normalDepth, smooth, dbg, Probes, bindProbe, enh)
-	local light = G.Light.Get(p, p.probePos, 0.3)
+	local light = S.PoolLight(p, 0.3)
 	GPU.SetC(mat, 0, 1 / sw, 1 / sh, 1 / s.res, now)
 	local gAge = now - (p.groupBorn or p.bornT or p.touched or now)
 	GPU.SetC(mat, 1, p.oxy, S.LookPair(S.PairCode(p.tkey or S.TypeKey(p), p.btype), p, false, G.FreshWet and G.FreshWet(gAge) or 1),
