@@ -480,9 +480,18 @@ function W.Blast(ent, b, blastPos, dir, dmg, S, btype, fatal, corpseHit, worldDo
 	b.lostML = b.lostML + 45 * P * m
 end
 
--- (1.26.9d) the ring of streaks round a hit close to the floor: n small drops laid at a shallow angle round fp, each a
--- stretched stain with its tail pointing away from the hit (the tail is the part of the drop that ran on along the floor)
+-- (1.26.13) blood thrown out low by a hit close to the floor (a body lying down, a head on the ground). It used to be an even
+-- ring of long streaks round the hit, every one pointing straight out from it: GHM and players found one bullet looked
+-- "cartoony". Real floor spatter from a gunshot is lopsided and mostly fine dots:
+--  * forward spray: most of it, in a cone along the bullet's path over the floor (what the exit wound throws into and along
+--    the ground), the farthest and fastest drops; only those land shallow enough to leave a short tail
+--  * back spatter: a smaller, finer fan back towards the shooter
+--  * crown: a dense ring of tiny, nearly round dots close round the hit, the only part that goes all the way round (all of it
+--    when the shot came straight down)
+-- Drop sizes follow a power law (many specks of a few tenths of a mm, a few drops of 2 mm), so it reads as a spray of dots
+-- with a few bigger drops, not as a star.
 local streakTr = { mask = MASK_SOLID_BRUSHONLY }
+local function GaussA() return (math.random() + math.random() + math.random() - 1.5) * 1.414 end
 function W.RadialStreaks(fp, up, dir, n, oxy, btype)
 	local S = G.Surfaces
 	if not (S and S.Impact) then return 0 end
@@ -492,43 +501,55 @@ function W.RadialStreaks(fp, up, dir, n, oxy, btype)
 	local fwd = side:Cross(up)
 	fwd:Normalize()
 	local bd = dir and (dir - up * dir:Dot(up)) or nil
+	local vert = dir and math.abs(dir:Dot(up)) / math.max(dir:Length(), 1e-3) or 1
 	if bd and bd:LengthSqr() > 0.01 then bd:Normalize() else bd = nil end
+	local baz = bd and math.atan2(bd:Dot(fwd), bd:Dot(side)) or 0
+	-- shares of the three parts: a shot along the floor throws mostly forward, a shot from straight above only a crown
+	local horiz = bd and (1 - vert) or 0
+	local pF, pB = 0.62 * horiz, 0.22 * horiz
 	local Fo = G.Forensic
 	local laid = 0
-	-- (laid 60 a frame: a big ring is a few hundred stains with their tails)
 	local function one()
-		local az = math.random() * 2 * math.pi
-		local h = side * math.cos(az) + fwd * math.sin(az)
-		if bd and math.random() < 0.25 then
-			h:Mul(0.55)
-			h:Add(bd)
-			h:Normalize()
-		end
+		local r = math.random()
+		local az, d, a, rmul
 		local u = math.random()
-		local d = 5 + 75 * u ^ 1.4
+		if r < pF then
+			az = baz + math.rad(30) * GaussA()
+			d = 2 + 70 * u ^ 1.6
+			a = math.rad(U.RandRange(12, 34))
+			rmul = 1
+		elseif r < pF + pB then
+			az = baz + math.pi + math.rad(38) * GaussA()
+			d = 2 + 34 * u ^ 1.9
+			a = math.rad(U.RandRange(18, 45))
+			rmul = 0.6
+		else
+			az = math.random() * 2 * math.pi
+			d = 1.5 + 13 * u ^ 1.6
+			a = math.rad(U.RandRange(45, 80))
+			rmul = 0.55
+		end
+		local h = side * math.cos(az) + fwd * math.sin(az)
 		local p0 = fp + h * d + up * 8
 		streakTr.start = p0
 		streakTr.endpos = p0 - up * 30
 		local tr = util.TraceLine(streakTr)
 		if tr.Hit and not tr.StartSolid and not tr.HitSky and tr.HitNormal.z > 0.5 then
-			local a = math.rad(U.RandRange(-5, 5) + 38 - 28 * u)
-			local sp = U.RandRange(220, 460)
+			local sp = U.RandRange(180, 420)
 			local nrm = tr.HitNormal
 			local vel = h * (math.cos(a) * sp) - nrm * (math.sin(a) * sp)
-			local rmm = (2.4 - 1.1 * u) * U.RandRange(0.75, 1.3)
+			-- (radius in mm: many specks, a few drops)
+			local rmm = (0.4 + 2.2 * math.random() ^ 3) * rmul
 			local vn = math.sin(a) * sp
 			local R = (Fo and Fo.StainVn) and Fo.StainVn(rmm, vn) or (rmm * 2.6 * G.MM_TO_UNITS)
 			local vol = 4.18879 * rmm * rmm * rmm
-			if S.Impact(tr.HitPos, nrm, vel, R, vol * 0.86, 0, U.RandRange(-15, 15), U.RandRange(1.25, 1.75), 0.22, tr, oxy, btype) then
+			local elong = math.Clamp(1 / math.max(math.sin(a), 0.2), 1.0, 3.2)
+			if S.Impact(tr.HitPos, nrm, vel, R, vol * 0.9, 0, U.RandRange(-15, 15), math.max(elong * 0.85, 1.0), 0.22, tr, oxy, btype) then
 				laid = laid + 1
-				if math.random() < 0.7 then
-					local elong = math.Clamp(1 / math.max(math.sin(a), 0.14), 1.25, 4.2)
-					local nT = math.min(math.floor(elong), 3)
-					for seg = 1, nT do
-						local kk = R * elong * (seg / (nT + 0.5)) * 0.88 + R * 0.5
-						S.Impact(tr.HitPos + h * kk, nrm, vel * 0.65, math.max(R * (0.72 - 0.17 * seg), 0.05), vol * 0.14 / nT, 0, 0,
-							1.6 + 0.35 * seg, 0.2, tr, oxy, btype)
-					end
+				-- a short tail only on the shallow, bigger drops of the forward spray
+				if elong > 1.8 and rmm > 0.9 and math.random() < 0.45 then
+					local kk = R * elong * 0.75 + R * 0.4
+					S.Impact(tr.HitPos + h * kk, nrm, vel * 0.6, math.max(R * 0.45, 0.05), vol * 0.08, 0, 0, 1.7, 0.2, tr, oxy, btype)
 				end
 			end
 		end
@@ -807,9 +828,9 @@ function W.OnHit(ent, pos, dir, dmg, dmgtype, hitgroup, fatal, attacker, retry, 
 		end
 	end
 
-	-- (1.26.9d) a hit close to the floor (a body lying down, a head on the ground): the blood is thrown out low and lands at a
-	-- shallow angle all round - a dense ring of small, stretched streaks with tails, all pointing away from the hit (denser and
-	-- rounder near it, longer and thinner further out; the lower the hit, the denser; a head shot throws the most). Laid
+	-- (1.26.9d) a hit close to the floor (a body lying down, a head on the ground): the blood is thrown out low and lands on
+	-- the floor round it (1.26.13: lopsided - forward spray, back spatter and a crown of fine dots, W.RadialStreaks) (the
+	-- lower the hit, the denser; a head shot throws the most). Laid
 	-- straight onto the floor (a drop thrown out that low lands within a fraction of a second, and as particles most of them
 	-- were lost on the body or came down too fine to see). At most one ring per body every 0.35 s
 	local rad = cv.sRadial and cv.sRadial:GetFloat() or 1
@@ -821,7 +842,10 @@ function W.OnHit(ent, pos, dir, dmg, dmgtype, hitgroup, fatal, attacker, retry, 
 			b.radialN, b.radialLT = recent + 1, now
 			local hgt = math.max(surf.z - ftr.HitPos.z, 0)
 			local k = rad * math.Clamp(1.15 - hgt / 34, 0.25, 1) * (region == A.HEAD and 1.5 or 1) / (1 + recent)
-			local n = math.min(math.floor((60 + 70 * math.min(S, 1.6)) * k), 240)
+			-- (1.26.13: twice the drops of the old ring - they are mostly fine dots now - but with fewer tails, so about as many
+			-- stains in all; fewer with less detail: the quality setting, a slow frame, a big fight, cl_governor.lua V.Detail)
+			local det = G.Gov and G.Gov.Detail and G.Gov.Detail() or 1
+			local n = math.min(math.floor((120 + 140 * math.min(S, 1.6)) * k * (0.35 + 0.65 * det)), 420)
 			if n > 0 then W.RadialStreaks(ftr.HitPos, ftr.HitNormal, dir, n, rox, btype) end
 		end
 	end

@@ -182,7 +182,7 @@ if CLIENT then
 		sExit        = C("ghmpb_splat_exit", "1", "Exit wound spray (multiplier)", 0, 6),
 		sMelee       = C("ghmpb_splat_melee", "1", "Blade / blunt melee spray, flung along the swing (multiplier)", 0, 6),
 		sKill        = C("ghmpb_splat_kill", "0", "Extra burst on the killing blow (multiplier)", 0, 6),
-		sRadial      = C("ghmpb_splat_radial", "1", "Hits close to the floor (a body lying down, a head on the ground): a ring of small streaks thrown out low along the floor, all pointing away from the hit (multiplier)", 0, 6),
+		sRadial      = C("ghmpb_splat_radial", "1", "Hits close to the floor (a body lying down, a head on the ground): the spray of fine dots thrown onto the floor round it - mostly forward along the bullet, some back towards the shooter (multiplier)", 0, 6),
 		sBlast       = C("ghmpb_splat_blast", "1", "Explosions: the directional burst of blood thrown away from the blast (multiplier)", 0, 6),
 		sWound       = C("ghmpb_splat_wound", "1", "Blood painted on the body around each wound (multiplier)", 0, 5),
 		sSize        = C("ghmpb_splat_size", "1", "Droplet size (multiplier)", 0.3, 3),

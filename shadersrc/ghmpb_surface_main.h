@@ -559,7 +559,7 @@ float4 main(PS_INPUT i) : COLOR
 		{
 			float hw = q.hL;
 			float oxyA = saturate(f.oxy) * (1.0 - 0.85 * q.cf);
-			float3 kap = lerp(float3(0.84, 12.0, 17.0), float3(0.40, 10.0, 15.0), oxyA);
+			float3 kap = lerp(float3(0.84, 25.0, 44.0), float3(0.40, 22.0, 40.0), oxyA);   // (1.26.13: the Arma hook's current extinction, green and blue die within a tenth of a mm: a thin film reads red, not orange)
 			float3 Rinf = lerp(float3(0.133, 0.028, 0.014), float3(0.233, 0.040, 0.020), oxyA) * exp(-0.22 * hw) * (1.0 - exp(-kap * hw));
 			float NoVa = saturate(dot(sp.N, sp.V));
 			float3 Tr = exp(-kap * (hw * (1.0 + 1.0 / max(sqrt(1.0 - (1.0 - NoVa * NoVa) / 1.82), 0.2))));

@@ -27,7 +27,11 @@ function V.Update()
 	local ft = G.Prof.frame.avg
 	local p = V.p
 	local own = G.Prof.avg["=total"] or 0
-	if ft > target * 1.08 and BloodLoad() and own > math.max(1.5, ft * 0.08) then
+	-- (1.26.13) the blood's own share counted only its Lua time. Most of its cost is on the graphics card - the world squares'
+	-- simulation steps (a 512 x 512 square, 45 times a second, each) - so a frame slowed by many pools never raised the
+	-- pressure, and nothing was cut. Millions of simulated texels a frame count as the blood's share too.
+	local texM = G.Prof.cavg["world texels stepped (M)"] or 0
+	if ft > target * 1.08 and BloodLoad() and (own > math.max(1.5, ft * 0.08) or texM >= 1.5) then
 		p = p + math.Clamp((ft / target - 1) * 0.2, 0.03, 0.15)
 	elseif ft < target * 0.85 then
 		p = p - 0.04

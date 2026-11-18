@@ -7,6 +7,7 @@ sources, the native module, the tools, the tests and the docs. These parts are n
 |---|---|---|
 | Source SDK shader headers `common_fxc.h`, `common_ps_fxc.h`, `common_vs_fxc.h`, `common_pragmas.h`, `common_hlsl_cpp_consts.h` | `shadersrc/` | Valve Corporation, from the Source SDK 2013, under the Source 1 SDK License. Included unchanged so the shaders can be compiled. |
 | Garry's Mod module headers (`GarrysMod/Lua/Interface.h` and friends) | not included; the build fetches them | Facepunch Studios, [gmod-module-base](https://github.com/Facepunch/gmod-module-base) |
+| Pool detail from **Cazanu Blood Pools** (Cyberpunk 2077 mod by Cazanu): his blood-surface map, and the way GHM PhysBlood for Arma 3 draws it (`shadersrc/ghmpb_caz.h`) | `ghmpb_caz.h` here; the texture (`materials/ghm_physblood/cazanu/pool_detail.vtf`) ships with the Workshop addon only | Cazanu, all rights reserved; used in GHM PhysBlood with his permission. Not covered by the MIT licence. |
 
 ## Assets are not in this repository
 

@@ -44,12 +44,12 @@ float caz_weight(float h, float clot, float2 gdx, float2 gdy)
 	return smoothstep(0.04, 0.45, h) * (1.0 - 0.6 * saturate(clot)) * (1.0 - smoothstep(3.0, 12.0, foot));
 }
 
-// the slope it adds to the normal (along the patch axes): n.xy / max(n.z, .25) x 3, at most .5 (the hook's dsl), scaled
-// with the film relief setting (1.6 = 1)
+// the slope it adds to the normal (along the patch axes): n.xy / max(n.z, .25) x 4.5, at most .7 (1.26.13, GHM: "very thick
+// normal" - the hook's x 3 / .5 read as a flat sheet on GMod's floors), scaled with the film relief setting (1.6 = 1)
 float2 caz_slope(float4 d, float wgt)
 {
-	float2 sl = d.zw / max(sqrt(saturate(1.0 - dot(d.zw, d.zw))), 0.25) * (3.0 * wgt * min(ghmpb_ndepth() / 1.6, 2.0));
-	return sl * min(1.0, 0.5 / max(length(sl), 1e-5));
+	float2 sl = d.zw / max(sqrt(saturate(1.0 - dot(d.zw, d.zw))), 0.25) * (4.5 * wgt * min(ghmpb_ndepth() / 1.6, 2.0));
+	return sl * min(1.0, 0.7 / max(length(sl), 1e-5));
 }
 
 // the oxygen shift from his albedo (the hook: oxy += (lum - .164) x 4 x body; lum = ratio x his mean .164)

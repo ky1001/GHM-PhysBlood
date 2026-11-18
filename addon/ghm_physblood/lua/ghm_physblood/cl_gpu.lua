@@ -420,18 +420,28 @@ function GPU.SimParams(mat, sf, size, dt, mask, voidFlag, ox, oy, hf, parity, wa
 		clotM = (1 + 6 * heat) * (1 - frost)
 	end
 	local world = hf and hf[1] == 1
-	local floorFlow = world and (hf[4] or 0) > 300
+	-- (1.26.13) hf[4] is gravity along the plane's normal: negative on a floor (it presses the blood down), positive on a
+	-- ceiling (the sim shader drips there). The test was "> 300" since 1.26.9d, so the floor settings below never reached floors
+	-- (they went to ceilings), and GMod's floors ran with the wall pinning: the Arma front of 1.6 mm stood at 0.5. They now go
+	-- to floors that step with the floor build (simfloor_ps30, S.StepAll); without it (the old DirectX 11 set) floors keep
+	-- the settings they had
+	local floorFlow = world and -(hf[4] or 0) > 300 and G.Surfaces ~= nil and G.Surfaces.FloorSimOK == true
 	if world and G.ThickPools() then thick = math.min(thick * G.THICK_POOLS_PIN, 4.5) end   -- (1.26.12)
 	-- (1.26.9d) a pool a bleeding body is still feeding (fed 1 -> 0 over 6 s after the last inflow): the fresh blood flowing in
 	-- keeps the edge moving - it grips the floor less and runs a little thinner, so the pool keeps pushing out in lobes and fills
 	-- the gaps while the body bleeds, and settles once the bleeding stops
 	fed = math.Clamp(fed or 0, 0, 1)
+	-- (1.26.13) floors run the Arma pool solver's edges (GHMPB_ARMA_FLOW in the sim shader): it has no such thinning
+	if floorFlow and G.ARMA_POOLS then fed = 0 end
 	if fed > 0 then muM, pinM = muM * (1 - 0.25 * fed), pinM * (1 - 0.38 * fed) end
 	GPU.SetC(mat, 0, 1 / size, 1 / size, dt, mask or 0)
 	local pinB, hretB = sf.pin * pinM * (floorFlow and 0.52 or 1), sf.hret
 	if floorFlow and G.ARMA_POOLS then
-		local fr = 0.5 + 2.2 * sf.pin
-		pinB, hretB = pinM * G.ARMA_PIN_K * fr * fr, math.max(sf.hret, 0.02) * 1.6
+		-- (1.26.13) c1.y is the Arma front itself, in mm: the depth a pool's edge must reach before it wets the next dry spot
+		-- ((0.5 + 2.2 pin) mm: 1.3 on sealed floors, 1.6 on concrete, 2 on soil, 2.7 on sand), x the Thickness setting (1.6 = as
+		-- Arma) and Thick pools; c1.z the film moving blood leaves behind (1.6 x hret)
+		pinB = (0.5 + 2.2 * sf.pin) * pinM * thick / 1.6
+		hretB = math.max(sf.hret, 0.02) * 1.6
 	end
 	GPU.SetC(mat, 1, sf.mu * visc * muM * (floorFlow and 0.58 or 1), pinB, hretB, sf.hdry)
 	GPU.SetC(mat, 2, sf.lift * math.sqrt(thick), sf.liftk, tauInv * (sf.dryk or 1) * dryM, sf.kabs * absM * G.SoakMult() * (soakK or 1))

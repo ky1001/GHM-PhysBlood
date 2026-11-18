@@ -170,6 +170,12 @@ local function NewSlot(res)
 	s.force = GPU.RT(tag .. "_frc", res, res)
 	s.bed = GPU.RT(tag .. "_bed", S.BEDRES or 128, S.BEDRES or 128)
 	s.sim, s.overlay, s.surfbase, s.surfcoat, s.reduce = {}, {}, {}, {}, {}
+	-- (1.26.13) floors (planes up to about 75 degrees) step with their own build, simfloor_ps30: the Arma pool solver's edges
+	-- (S.StepAll picks it; not in the old DirectX 11 _ps50 set, which keeps sim_ps30 everywhere)
+	if S.FloorSimOK == nil then
+		S.FloorSimOK = not GPU.isDX11 and file.Exists("shaders/fxc/" .. GPU.Shader("simfloor_ps30") .. ".vcs", "GAME") or false
+	end
+	if S.FloorSimOK then s.simF = {} end
 	local enhOK = S.EnhancedReady and S.EnhancedReady()
 	local fbBlurName = enhOK and GPU.FBBlur and GPU.FBBlur():GetName() or "vgui/white"
 	for k = 1, 2 do
@@ -177,6 +183,12 @@ local function NewSlot(res)
 			["$basetexture"] = s.st[k]:GetName(), ["$texture1"] = s.force:GetName(), ["$texture2"] = s.ac[k]:GetName(),
 			["$texture3"] = s.aux[k]:GetName(), ["$tcsize0"] = 4, ["$tcsize1"] = 4,
 			["$c15_y"] = 1, ["$c15_w"] = 1, ["$c16_y"] = 1, ["$c16_w"] = 1 }, true)
+		if s.simF then
+			s.simF[k] = GPU.Mat(tag .. "_simf" .. k, "clip_vs30", "simfloor_ps30", {
+				["$basetexture"] = s.st[k]:GetName(), ["$texture1"] = s.force:GetName(), ["$texture2"] = s.ac[k]:GetName(),
+				["$texture3"] = s.aux[k]:GetName(), ["$tcsize0"] = 4, ["$tcsize1"] = 4,
+				["$c15_y"] = 1, ["$c15_w"] = 1, ["$c16_y"] = 1, ["$c16_w"] = 1 }, true)
+		end
 		s.overlay[k] = GPU.Mat(tag .. "_ov" .. k, "world_vs30", "surface_ps30", {
 			["$basetexture"] = s.st[k]:GetName(), ["$texture1"] = "_rt_FullFrameFB", ["$linearread_texture1"] = 1,
 			["$texture2"] = s.bed:GetName(), ["$texture3"] = "vgui/white", ["$texture4"] = s.aux[k]:GetName(),
@@ -1319,6 +1331,15 @@ function S.Impact(pos, normal, vel, radiusU, volume, kind, spin, stretch, residu
 		if intoWet > 0.5 then splK = nil end
 		S.mergedDrops = (S.mergedDrops or 0) + 1
 	end
+	-- (1.26.13) on floors, pooling blood lands as the Arma pool solver pours it: a round cap at the pool's own depth, 2.5 to
+	-- 10 cm across whatever its volume (gpb_pool.cpp pour: radius sqrt(volume / (pi x front depth)), at least 2.5 cm). It
+	-- landed in 1 to 5 cm and had to run out from there, and the fine squares (1.5 mm on Ultra) carry blood out more slowly
+	-- per second than Arma's 1.7 cm cells: GMod's pools grew slower and stood deeper round the wound. (A source stamp is a
+	-- Gaussian of radius R, Arma's cap a paraboloid of radius rc: R = rc / sqrt 3 spreads the blood the same way)
+	if G.ARMA_POOLS and k0 == 1 and normal and normal.z > 0.85 and (volume or 0) > 0 then
+		local hp = 0.5 + 2.2 * math.Clamp(sf.pin or 0.5, 0, 1)
+		radiusU = math.max(radiusU or 0, math.Clamp(math.sqrt(volume / (math.pi * hp)), 25, 100) / 19.05 * 0.577)
+	end
 	if k0 ~= 4 and k0 ~= 6 and pos then S.WetAdd(pos, (volume or 0) * (1 - resEff), radiusU, now, normal) end
 	local rec
 	local function add(pp)
@@ -1661,10 +1682,64 @@ function S.StepAll(dt, now)
 			end
 		end
 	end
+	-- (1.26.13) performance: the squares joined by blood (a pool, and the squares round it) form a group. A group that no new
+	-- blood has reached for a while steps less often, with a longer step: 1 step in 2 after 12 s, 1 in 3 after 30 s, 1 in 4
+	-- after a minute, 1 in 6 after two minutes. A bleeding body's pool, and every square joined to it, still steps every time.
+	-- Before, every square stepped at the full rate as long as any blood anywhere was new, so old pools round the map cost
+	-- as much as the fresh one. A group always steps together (the blood crossing between its squares still adds up), its
+	-- squares share one step count (the levelling's alternate steps match across their borders), and no step is longer
+	-- than 0.15 s, as before.
+	local grp, own = {}, {}
+	for k, p in ipairs(act) do grp[p] = p if k <= n0 then own[p] = true end end
+	local function root(p)
+		local r = p
+		while grp[r] ~= r do r = grp[r] end
+		while grp[p] ~= r do local nx = grp[p] grp[p] = r p = nx end
+		return r
+	end
+	for _, p in ipairs(act) do
+		for m = 1, 4 do
+			local q = S.patches[NbKey(p, m)]
+			if q and grp[q] and q.slot.res == p.slot.res then
+				local a, b = root(p), root(q)
+				if a ~= b then grp[a] = b end
+			end
+		end
+	end
+	local gNew, gLag, gN = {}, {}, {}
+	for _, p in ipairs(act) do
+		local r = root(p)
+		if own[p] and (gNew[r] or -1e9) < p.touched then gNew[r] = p.touched end
+		gLag[r] = math.max(gLag[r] or 0, p.simLag or 0)
+		gN[r] = math.max(gN[r] or 0, p.simN or 0)
+	end
+	local kMax = math.max(math.floor(0.15 / dt + 1e-3), 1)
+	local gRun, gDt = {}, {}
+	for r, lag in pairs(gLag) do
+		local quiet = now - (gNew[r] or now)
+		local k = quiet > 120 and 6 or quiet > 60 and 4 or quiet > 30 and 3 or quiet > 12 and 2 or 1
+		k = math.min(k, kMax)
+		local acc = lag + dt
+		if acc >= dt * k - 1e-6 then gRun[r], gDt[r] = true, math.min(acc, 0.15) else gLag[r] = acc end
+	end
+	local run = {}
+	for _, p in ipairs(act) do
+		local r = root(p)
+		if gRun[r] then
+			p.simLag, p.simN, p.stepDt = 0, gN[r] + 1, gDt[r]
+			run[#run + 1] = p
+		else
+			p.simLag, p.simN = gLag[r], gN[r]
+		end
+	end
+	for _, p in ipairs(act) do if not gRun[root(p)] then p.stepMark = nil end end
+	act = run
+	local g = GetConVarNumber("sv_gravity") or 600
 	for _, p in ipairs(act) do
 		local s = p.slot
 		local src, dst = p.cur, 3 - p.cur
-		local mat = s.sim[src]
+		if p.gravG ~= g then p.gravG = g p.grav = { 1, S.PlaneGravity(p) } end
+		local mat = (s.simF and -(p.grav[4] or 0) > 300) and s.simF[src] or s.sim[src]
 		local mask = 0
 		local rm = REMAP_ID
 		for k, nb in ipairs(NB) do
@@ -1686,13 +1761,11 @@ function S.StepAll(dt, now)
 				if q and (q.pendingBake or q.needSlot or not q.slot) then mask = mask + nb[3] * 16 end
 			end
 		end
-		local g = GetConVarNumber("sv_gravity") or 600
-		if p.gravG ~= g then p.gravG = g p.grav = { 1, S.PlaneGravity(p) } end
 		local ax, ay, an = p.grav[2], p.grav[3], p.grav[4]
 		-- (1.26.1) the age of the blood here sets how readily the ground drinks it (G.SoakRamp)
 		local tNow = CurTime()
 		p.soakT0 = p.soakT0 or p.firstT or tNow
-		GPU.SimParams(mat, p.surf, s.res, dt, mask, -1, p.i * s.res, p.j * s.res, p.grav, id % 2, p.water, p.el,
+		GPU.SimParams(mat, p.surf, s.res, p.stepDt or dt, mask, -1, p.i * s.res, p.j * s.res, p.grav, p.simN % 2, p.water, p.el,
 			G.SoakRamp(p.surfName, tNow - p.soakT0), p.fedT and math.Clamp(1 - (tNow - p.fedT) / 6, 0, 1) or 0)
 		GPU.SetC(mat, 15, rm[1], rm[2], rm[3], rm[4])
 		GPU.SetC(mat, 16, rm[5], rm[6], rm[7], rm[8])
@@ -1707,8 +1780,10 @@ function S.StepAll(dt, now)
 		render.SetRenderTargetEx(1, nil)
 		render.PopRenderTarget()
 	end
-	for _, p in ipairs(act) do p.cur = 3 - p.cur end
+	local tex = 0
+	for _, p in ipairs(act) do p.cur = 3 - p.cur tex = tex + p.slot.res * p.slot.res end
 	G.Prof.Count("world patch steps", #act)
+	G.Prof.Count("world texels stepped (M)", tex / 1e6)
 	return #act
 end
 
@@ -2056,11 +2131,10 @@ function S.Update(frameDt)
 	mark("loop")
 	if next(S.bedJobs) and SysTime() < tBed then RunBedJobs(tBed) end
 	mark("bedjobs")
-	local newest = 0
-	for _, p in pairs(S.patches) do if p.hasBlood and p.touched > newest then newest = p.touched end end
-	local quietAll = now - newest
-	local div = quietAll > 30 and 3 or (quietAll > 12 and 2 or 1)
+	-- (1.26.13) quiet pools step less often group by group (S.StepAll), no longer all of them only once nothing anywhere is new
+	local div = 1
 	if G.Gov then div = div * G.Gov.WorldStepMul() end
+	G.Prof.Count("world texels stepped (M)", 0)   -- (a frame without a step counts as none in the average)
 	local step = math.min(div / G.cv.simhz:GetFloat(), 0.15)
 	S.clock = math.min(S.clock + frameDt, step * 3)
 	if frameDt > step * 1.25 and S.clock >= step then
