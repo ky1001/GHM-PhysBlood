@@ -842,10 +842,10 @@ function W.OnHit(ent, pos, dir, dmg, dmgtype, hitgroup, fatal, attacker, retry, 
 			b.radialN, b.radialLT = recent + 1, now
 			local hgt = math.max(surf.z - ftr.HitPos.z, 0)
 			local k = rad * math.Clamp(1.15 - hgt / 34, 0.25, 1) * (region == A.HEAD and 1.5 or 1) / (1 + recent)
-			-- (1.26.13: twice the drops of the old ring - they are mostly fine dots now - but with fewer tails, so about as many
-			-- stains in all; fewer with less detail: the quality setting, a slow frame, a big fight, cl_governor.lua V.Detail)
+			-- (1.26.13: more drops than the old ring - they are mostly fine dots now - but far fewer tails, so fewer stains in
+			-- all; fewer with less detail: the quality setting, a slow frame, a big fight, cl_governor.lua V.Detail)
 			local det = G.Gov and G.Gov.Detail and G.Gov.Detail() or 1
-			local n = math.min(math.floor((120 + 140 * math.min(S, 1.6)) * k * (0.35 + 0.65 * det)), 420)
+			local n = math.min(math.floor((90 + 110 * math.min(S, 1.6)) * k * (0.35 + 0.65 * det)), 300)
 			if n > 0 then W.RadialStreaks(ftr.HitPos, ftr.HitNormal, dir, n, rox, btype) end
 		end
 	end

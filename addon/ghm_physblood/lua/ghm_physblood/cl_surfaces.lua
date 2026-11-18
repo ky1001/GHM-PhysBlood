@@ -968,7 +968,7 @@ function S.GetPatch(pos, normal, create, surfTex, surfKind)
 	local slot = TakeSlot()
 	p = { key = key, plane = key0, i = i, j = j, N = n, U = U, V = V, origin = origin,
 		center = origin + U * (P * 0.5) + V * (P * 0.5), slot = slot, cur = 1, impacts = {},
-		touched = CurTime(), wetUntil = 0, simAcc = 0, hasBlood = false, oxy = 0.75, btype = 0 }
+		touched = CurTime(), made = CurTime(), wetUntil = 0, simAcc = 0, hasBlood = false, oxy = 0.75, btype = 0 }
 	if not slot then p.needSlot = true G.DiagCount("patch: waiting for video memory (slot)") end
 	if type(surfKind) == "number" then surfKind = G.MatTypeSurface[surfKind] end
 	p.surfName = (surfKind and G.Surface[surfKind]) and surfKind or "sealed"
@@ -1757,8 +1757,12 @@ function S.StepAll(dt, now)
 				mat:SetTexture(nb[5], "vgui/white")
 				if not q and (S.solidCells[nk] or 0) > now then mask = mask + nb[3] * 16 end
 				-- (1.26.13) the patch beyond is there but not ready yet (its ground is still being measured, or it waits for video
-				-- memory): the blood is held at the border for now, as by a wall, instead of running off into nothing
-				if q and (q.pendingBake or q.needSlot or not q.slot) then mask = mask + nb[3] * 16 end
+				-- memory): the blood is held at the border for now, as by a wall, instead of running off into nothing.
+				-- Only while its ground is measured, and at most 1.5 s: GHM, "pools cut off" - a square that waited for video
+				-- memory (all squares in use, the ones along a run down a slope too fresh to be let go) held the pool at its
+				-- border for as long as it waited, and the pool stood in a straight-edged block. Past that, and while it waits for
+				-- memory, the border is open: the blood running off is poured into that square (it keeps it until it can draw)
+				if q and q.pendingBake and not q.needSlot and q.slot and now - (q.made or 0) < 1.5 then mask = mask + nb[3] * 16 end
 			end
 		end
 		local ax, ay, an = p.grav[2], p.grav[3], p.grav[4]
