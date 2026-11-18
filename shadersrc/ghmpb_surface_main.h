@@ -559,11 +559,13 @@ float4 main(PS_INPUT i) : COLOR
 		{
 			float hw = q.hL;
 			float oxyA = saturate(f.oxy) * (1.0 - 0.85 * q.cf);
-			float3 kap = lerp(float3(0.84, 25.0, 44.0), float3(0.40, 22.0, 40.0), oxyA);   // (1.26.13: the Arma hook's current extinction, green and blue die within a tenth of a mm: a thin film reads red, not orange)
-			float3 Rinf = lerp(float3(0.133, 0.028, 0.014), float3(0.233, 0.040, 0.020), oxyA) * exp(-0.22 * hw) * (1.0 - exp(-kap * hw));
+			// (1.26.13: the Arma hook's current absorption + the red cells' scattering, so pools are no longer red glass over the
+			// floor - see ghmpb_surf_split.h)
+			float3 kap = lerp(float3(0.84, 25.0, 44.0), float3(0.40, 22.0, 40.0), oxyA) + 2.0;
+			float3 Rinf = lerp(float3(0.17, 0.030, 0.015), float3(0.29, 0.042, 0.021), oxyA) * exp(-0.22 * hw) * (1.0 - exp(-kap * hw));
 			float NoVa = saturate(dot(sp.N, sp.V));
 			float3 Tr = exp(-kap * (hw * (1.0 + 1.0 / max(sqrt(1.0 - (1.0 - NoVa * NoVa) / 1.82), 0.2))));
-			float opq = smoothstep(0.04, 0.25, hw);
+			float opq = smoothstep(0.02, 0.10, hw);
 			float lE = ghmpb_luma(fbS) / 0.36;
 			float3 EA = (lE / (1.0 + 0.35 * lE)) * E / max(ghmpb_luma(E), 1e-4);
 			col = lerp(col, (1.0 - sp.Fr) * (EA * (Rinf + Tr * (0.68 * opq)) + Tr * ((1.0 - opq) * fb)) + sp.col, smoothstep(0.003, 0.03, hw));

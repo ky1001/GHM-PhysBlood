@@ -535,11 +535,18 @@ float4 main(PS_INPUT i) : COLOR
 			float lEA = ghmpb_luma(ghmpb_toLinear(tex2Dlod(ProbeT, float4((i.vpos + 0.5) * SC0.xy, 0, 0)).rgb)) / 0.36;
 			float3 EA = E * (lEA / (1.0 + 0.35 * lEA) / max(ghmpb_luma(E), 1e-4));
 			float oxyA = saturate(saturate(f.oxy) * (1.0 - 0.85 * cf) + (nv - 0.5) * 0.2 * fresh);
-			float3 kap = lerp(float3(0.84, 25.0, 44.0), float3(0.40, 22.0, 40.0), oxyA);   // (1.26.13: the Arma hook's current extinction, green and blue die within a tenth of a mm: a thin film reads red, not orange)
-			float3 Rinf = lerp(float3(0.133, 0.028, 0.014), float3(0.233, 0.040, 0.020), oxyA) * exp(-0.22 * hw) * (1.0 - exp(-kap * hw));
+			// (1.26.13: the Arma hook's current absorption, green and blue die within a tenth of a mm: a thin film reads red, not
+			// orange. GHM: the blood "looks transparent". The layer only absorbed: red crossed a 1 mm pool and back at 36 %, so the
+			// pools read as red glass over a light floor. Blood is turbid - the red cells scatter (reduced scattering ~2 / mm in
+			// the red): what crosses it is now taken with that loss as well (a 1 mm pool lets about 1 % back, 0.3 mm about 20 %,
+			// a 0.1 mm smear still 55 %), the layer reaches its own colour that much sooner, and the floor's pattern is gone past
+			// 0.1 mm. Its own colour is a little lighter (Kubelka-Munk with that scattering: R(inf) ~0.3 in the red) so pools keep
+			// their brightness without the floor's light)
+			float3 kap = lerp(float3(0.84, 25.0, 44.0), float3(0.40, 22.0, 40.0), oxyA) + 2.0;
+			float3 Rinf = lerp(float3(0.17, 0.030, 0.015), float3(0.29, 0.042, 0.021), oxyA) * exp(-0.22 * hw) * (1.0 - exp(-kap * hw));
 			float nvT = sqrt(1.0 - (1.0 - NoV * NoV) / 1.82);
 			float3 Tr = exp(-kap * (hw * (1.0 + 1.0 / max(nvT, 0.2))));
-			float opq = smoothstep(0.04, 0.25, hw);
+			float opq = smoothstep(0.02, 0.10, hw);
 			float3 colA = (1.0 - sp.Fr) * (EA * (Rinf + Tr * (0.68 * opq)) + Tr * ((1.0 - opq) * fbRefr));
 			col = lerp(col, colA, wet);
 		}

@@ -39,8 +39,15 @@ along the plane's normal: negative on a floor. The floor settings (the Arma fron
 and pressure pinning, no feed thinning) went to ceilings, and floors ran with the wall pinning (the 1.6 mm Arma front stood
 at 0.5). Fixed.
 
-**Arma pool colour.** The two-flux pool colour uses the Arma hook's current extinction (green and blue die within a tenth of
-a mm): thin films read red, not orange. `surfbase_ps30`, `surfcoat_ps30`, `surface_ps30`, `surfstatic_ps30`.
+**Arma pool colour.** The two-flux pool colour uses the Arma hook's current absorption (green and blue die within a tenth of
+a mm): thin films read red, not orange. `surfbase_ps30`, `surfstatic_ps30`.
+
+**Opaque blood.** GHM: the blood "looks transparent". The layer only absorbed, and red light crossed a 1 mm pool and back at
+36 %: pools read as red glass over a light floor. Blood is turbid (the red cells scatter, ~2 / mm in the red), so the light
+crossing it is now taken with that loss too: a 1 mm pool lets about 1 % back, 0.3 mm about 20 %, a 0.1 mm smear still 55 %.
+The layer reaches its own colour that much sooner and the floor's pattern is gone past 0.1 mm (was 0.25). Its own colour is
+a little lighter (Kubelka-Munk with that scattering: R(inf) about 0.3 in the red, was 0.23), so pools keep their brightness
+without the floor's light.
 
 **Pool detail.** Cazanu's pool detail (used with permission) adds a stronger relief: x 4.5, at most 0.7 (was x 3 / 0.5).
 
@@ -76,9 +83,9 @@ byte-identical), ps_3_0.
 |---|---|---|
 | `simfloor_ps30` | new: floors, Arma edges, slope caps | 3856 |
 | `sim_ps30` | unchanged (walls, steep slopes) | 3918 |
-| `surfbase_ps30` | Arma pool colour, pool detail relief | 2858 |
-| `surfcoat_ps30` | Arma pool colour, pool detail relief | 3418 |
-| `surfstatic_ps30` | Arma pool colour, pool detail relief | 3909 |
+| `surfbase_ps30` | Arma pool colour, opaque blood, pool detail relief | 2857 |
+| `surfcoat_ps30` | pool detail relief | 3418 |
+| `surfstatic_ps30` | Arma pool colour, opaque blood, pool detail relief | 3906 |
 | `surface_ps30` | unchanged | 3986 |
 | `pforce_ps30` | Arma floor relief and pinning (from the v15-v17 tests) | 1861 |
 
