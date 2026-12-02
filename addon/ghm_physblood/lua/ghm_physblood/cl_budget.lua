@@ -11,14 +11,17 @@ B.AFT_BYTES = 4
 
 function B.BodySizes(q)
 	q = q or G.cv.quality:GetInt()
-	if q <= 1 then return 256, 128 elseif q == 2 then return 384, 256 elseif q == 3 then return 512, 384 end
-	return 640, 448
+	if q <= 1 then return 256, 128 elseif q == 2 then return 320, 192 elseif q == 3 then return 384, 256 end
+	if G.cv.ultra512 and G.cv.ultra512:GetBool() then return 640, 448 end
+	return 512, 320
 end
 
 function B.PatchRes(q)
 	q = q or G.cv.quality:GetInt()
-	if q <= 1 then return 128 elseif q == 2 then return 256 elseif q == 3 then return 320 end
-	return 512
+	-- (2.0.0) 256x256 on 40 u patches = 3.0 mm/texel (5.6x finer than Arma 3's 16.7 mm cells) at 1/4 the GPU & VRAM cost of 512x512
+	if q <= 1 then return 128 elseif q == 2 then return 192 elseif q == 3 then return 256 end
+	if G.cv.ultra512 and G.cv.ultra512:GetBool() then return 512 end
+	return 256
 end
 
 function B.AftRes()

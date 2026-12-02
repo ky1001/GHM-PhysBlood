@@ -74,11 +74,12 @@ if CLIENT then
 		-- (1.26.8) GHM: "make it that it shows the best blood system out of the box, let players tweak it in settings
 		-- themselves" - the defaults are the Ultra preset, and the automatic tuning (adaptive quality, the size of the fight)
 		-- is off by default
-		quality      = C("ghmpb_quality", "4", "Cell resolution: 1 low, 2 medium, 3 high, 4 ultra", 1, 4),
+		quality      = C("ghmpb_quality", "4", "Cell resolution: 1 low, 2 medium, 3 high, 4 ultra (256 world / 512 body; enable ghmpb_ultra_512 for 512 world)", 1, 4),
+		ultra512     = C("ghmpb_ultra_512", "0", "Use 512x512 world patches on Ultra (4x GPU & VRAM cost over 256x256, which is already 3 mm/texel)", 0, 1),
 		smooth       = C("ghmpb_smooth", "2", "Blood edge smoothing: 0 raw cells, 1 bicubic + anti-aliased, 2 + organic edges", 0, 2),
-		simhz        = C("ghmpb_sim_hz", "45", "Cell simulation steps per second", 10, 60),
+		simhz        = C("ghmpb_sim_hz", "30", "Cell simulation steps per second", 10, 60),
 		maxents      = C("ghmpb_max_entities", "8", "Max bleeding models simulated at once", 1, 32),
-		perfadapt    = C("ghmpb_perf_adaptive", "0", "Hold the frame rate: far, hidden and settled blood loses detail first when frames get slow (off by default: full quality)", 0, 1),
+		perfadapt    = C("ghmpb_perf_adaptive", "1", "Hold the frame rate: far, hidden and settled blood loses detail first when frames get slow", 0, 1),
 		perffps      = C("ghmpb_perf_target_fps", "60", "Frame rate the adaptive quality aims for", 20, 240),
 		maxpatches   = C("ghmpb_max_patches", "32", "Max live world cells (stains / pools being simulated)", 4, 128),
 		maxdrops     = C("ghmpb_max_particles", "4000", "Max flying droplets", 100, 6000),
@@ -140,7 +141,6 @@ if CLIENT then
 		uvmirror     = C("ghmpb_uv_mirror", "1", "Models whose legs / arms share one mirrored texture get separate blood for each side (1), or share it (0: the blood shows on both)", 0, 1),
 		runs         = C("ghmpb_wall_runs", "1", "Runs on walls: how readily wet blood on walls and steep slopes runs down in rivulets (0 = off, higher = more runs)", 0, 4),
 		runspeed     = C("ghmpb_run_speed", "1", "Speed of runs on walls (multiplier)", 0.25, 3),
-		tendrils     = C("ghmpb_pool_tendrils", "1", "Pools on flat floors break out into thin, nearly straight streams that follow the fall of the floor and sometimes fork (0 = off, higher = more)", 0, 3),
 		bleedtrail   = C("ghmpb_bleed_trail", "1", "Bleeders who keep moving leave a trail of drops on the ground, elongated in the direction of travel; arteries add a gush per heartbeat (0 = off)", 0, 3),
 		blades       = C("ghmpb_blade_blood", "1", "Melee weapons carry blood: cast-off follows the real swing, and a bloody weapon drips along the way it is carried (0 = off)", 0, 3),
 		water        = C("ghmpb_water", "1", "Blood in water: drops, wounds, runs and pools reaching water make clouds that spread and fade", 0, 1),
@@ -274,6 +274,12 @@ if CLIENT then
 		end
 		cfgver:SetInt(1271)
 	end
+	-- (2.0.0 Arma-NextGen) upgrade legacy 45 Hz / adaptive-off defaults to the smooth 30 Hz + adaptive governor profile
+	if cfgver:GetInt() < 2000 then
+		if G.cv.simhz:GetInt() == 45 then G.cv.simhz:SetInt(30) end
+		if G.cv.perfadapt:GetInt() == 0 then G.cv.perfadapt:SetInt(1) end
+		cfgver:SetInt(2000)
+	end
 	function G.SettleTime()
 		local t = G.cv.settle:GetFloat()
 		if G.cv.coag:GetBool() then t = math.max(t, G.CoagTime() * 0.5) end
@@ -403,8 +409,8 @@ end
 G.CLOT_VISC, G.CLOT_PIN = 30, 4
 
 G.Surface = {
-	skin    = { rough = 0.35, mu = 0.06, pin = 0.30, hret = 0.035, hdry = 0.003, lift = 0.40, liftk = 3.0, kabs = 0.00, cap = 1.0, pressPin = 1.5, fabric = 0.0 },
-	cloth   = { rough = 0.50, mu = 0.20, pin = 0.80, hret = 0.060, hdry = 0.003, lift = 0.55, liftk = 2.0, kabs = 0.35, cap = 1.2, pressPin = 1.5, fabric = 1.0 },
+	skin    = { rough = 0.35, mu = 0.045, pin = 0.34, hret = 0.024, hdry = 0.003, lift = 0.13, liftk = 4.5, kabs = 0.00, cap = 1.0, pressPin = 1.5, fabric = 0.0 },
+	cloth   = { rough = 0.52, mu = 0.18, pin = 0.65, hret = 0.045, hdry = 0.003, lift = 0.28, liftk = 2.6, kabs = 0.42, cap = 1.2, pressPin = 1.5, fabric = 1.0 },
 	metal   = { rough = 0.10, mu = 0.06, pin = 0.22, hret = 0.025, hdry = 0.003, lift = 0.35, liftk = 3.5, kabs = 0.00, cap = 1.0, pressPin = 1.5, fabric = 0.0 },
 	sealed  = { rough = 0.25, mu = 0.06, pin = 0.35, hret = 0.040, hdry = 0.003, lift = 0.45, liftk = 3.0, kabs = 0.00, cap = 1.0, pressPin = 1.5, fabric = 0.0 },
 	stone   = { rough = 0.85, mu = 0.09, pin = 0.50, hret = 0.050, hdry = 0.003, lift = 0.45, liftk = 3.0, kabs = 0.012, cap = 0.12, pressPin = 1.5, fabric = 0.12 },

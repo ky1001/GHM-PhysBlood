@@ -8,6 +8,8 @@ cd "$(dirname "$0")/.."
 VER=$(sed -n 's/^GHMPB\.Version = "\(.*\)"/\1/p' addon/ghm_physblood/lua/autorun/ghm_physblood.lua)
 [ -n "$VER" ] || { echo "no GHMPB.Version in the loader"; exit 1; }
 NAME="GHM_PhysBlood_Shaders_$VER"
+PRE=$(sed -n 's/^GHMPB\.ShaderPrefix = "\(.*\)"/\1/p' addon/ghm_physblood/lua/ghm_physblood/sh_shaderver.lua)
+[ -n "$PRE" ] || { echo "no GHMPB.ShaderPrefix in sh_shaderver.lua"; exit 1; }
 
 # the prebuilt shaders must be exactly the ones the addon's manifest (sh_shaderver.lua) expects
 python3 - <<'EOF'
@@ -26,8 +28,8 @@ EOF
 
 rm -rf dist
 mkdir -p "dist/$NAME/garrysmod/shaders/fxc" "dist/$NAME/garrysmod/lua/bin"
-cp prebuilt/shaders/fxc/ghmpbb74_*.vcs "dist/$NAME/garrysmod/shaders/fxc/"
-cp native/out/gmcl_ghmpb_native_v5_win32.dll native/out/gmcl_ghmpb_native_v5_win64.dll "dist/$NAME/garrysmod/lua/bin/"
+cp prebuilt/shaders/fxc/"$PRE"*.vcs "dist/$NAME/garrysmod/shaders/fxc/"
+cp native/out/gmcl_ghmpb_native_*_win32.dll native/out/gmcl_ghmpb_native_*_win64.dll "dist/$NAME/garrysmod/lua/bin/"
 cp installer/Install_GHM_PhysBlood_Shaders.bat installer/Uninstall_GHM_PhysBlood_Shaders.bat "dist/$NAME/"
 REPO_URL="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-__REPO__}"
 sed "s#__REPO_URL__#$REPO_URL#g" installer/README.txt | sed 's/$/\r/' > "dist/$NAME/README.txt"

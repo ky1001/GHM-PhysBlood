@@ -148,22 +148,15 @@ float4 main(PS_INPUT i) : COLOR
 	float flo = 1.0 - smoothstep(0.12, 0.35, sl);
 	pin = lerp(pin, 0.75 + 0.6 * nf * nf * (3.0 - 2.0 * nf), flo);
 #if GHMPB_ARMA_BED
-	// (Arma pools v15) GHM: pools "spread as a round puddle" and do not behave like the Arma ones. The ground and the pinning
-	// of the Arma solver (gpb_pool.cpp setBed), in metres, world-anchored (continuous across patches):
-	//   bed: a micro relief (lambda 0.20 m, +-(0.4 + 1.4 rough) mm), a broad swell (lambda 1.10 m, +-(1.6 + 2.4 rough) mm) a
-	//     pool drifts along and pushes lobes into, and ridged valleys (the zero lines of a third noise, 1 mm x rough deep)
-	//     that blood finds and follows as tendrils
-	//   pin: spread lognormally in lobes of 5 - 20 cm (exp(0.32 zp)), drawn out along the fall line on slopes (lanes of easy
-	//     and hard wetting a few cm apart: a front running downhill breaks into fingers), sparse strong pins (a grain, a pit:
-	//     7 cm grid, 10 - 35 % of the cells, 1.2 - 2.8 cm) the line wraps round, less in the valleys. Arma's front height
-	//     goes with pinF, the sim's with the square root of its pin: pin = pinF^2
+	// (PhysBlood 2.0 Arma-NextGen) Organic Arma 3 ground micro-relief & lognormal pinning lobes without artificial ridged tendril valleys:
+	//   bed: isotropic micro relief (lambda 0.20 m) + broad floor swell (lambda 1.10 m) + normal-map micro-cavities so pools settle into lush natural lobes & surface seams
+	//   pin: lognormal lobes (5 - 20 cm), anisotropic slope lanes (> 2 deg for natural downhill fingering), and soft micro-pins
 	// Steep walls keep the GMod relief and pinning (runs take over there)
 	float rough = C4.y > 0.5 ? saturate(C4.x) : 0.5;
 	float2 m = q * 0.01905;
 	float nRel = ghmpb_fbmIso(m, 0.20, 1.0, 0.5), nSw = ghmpb_fbmIso(m, 1.10, 2.0, 0.5);
-	float cr = saturate(1.0 - abs(ghmpb_fbmIso(m, 0.55, 3.0, 0.5)) * 16.0);
-	cr *= cr;
-	float bedA = (nRel * 2.0 * (0.0004 + 0.0014 * rough) + nSw * 2.0 * (0.0016 + 0.0024 * rough) - cr * 0.0010 * rough) / 0.01905;
+	float bumpDepth = (bk > 0.5) ? (-bStr * 0.14 * saturate(-conc)) : 0.0;
+	float bedA = (nRel * 2.0 * (0.0014 + 0.0032 * rough) + nSw * 2.0 * (0.0024 + 0.0036 * rough)) / 0.01905 + bumpDepth;
 	float an = saturate((sl - 0.02) / 0.08);
 	float zp = ghmpb_fbmIso(m, 0.20, 4.0, 0.55) / 0.19;
 	[branch] if (an > 0.0)
@@ -172,9 +165,9 @@ float4 main(PS_INPUT i) : COLOR
 		float2 la = float2(dot(m, float2(-dd.y, dd.x)), dot(m, dd) * (1.0 - 0.85 * an));
 		zp = lerp(zp, ghmpb_fbmIso(la, 0.14, 5.0, 0.5) / 0.19 * 1.25, an);
 	}
-	float pinF = exp((0.32 + 0.45 * an) * zp - 0.05);
+	float pinF = exp((0.38 + 0.48 * an) * zp - 0.05);
 	float2 gq = floor(m / 0.07);
-	float best = 0.0, chance = 0.10 + 0.25 * rough;
+	float best = 0.0, chance = 0.10 + 0.22 * rough;
 	[unroll] for (int k = 0; k < 9; k++)
 	{
 		float2 c = gq + float2(fmod(k, 3) - 1.0, floor(k / 3.0) - 1.0);
@@ -183,12 +176,12 @@ float4 main(PS_INPUT i) : COLOR
 		float g = exp(-dot(dc, dc) / (rr * rr));
 		best = max(best, ghmpb_hash12(c + 41.7) < chance ? g : 0.0);
 	}
-	pinF *= (1.0 + 0.9 * best) * (1.0 - 0.25 * cr);
-	pinF = clamp(pinF, 0.4, 2.2);
+	pinF *= (1.0 + 0.65 * best);
+	pinF = clamp(pinF, 0.35, 2.55);
 	float wA = 1.0 - smoothstep(0.6, 0.85, sl);
 	pin = lerp(pin, pinF * pinF, wA);
 	micro = lerp(micro, bedA * C0.w, wA);
-	if (bk > 0.5) pin *= 1.0 + 0.5 * bStr * saturate(length(tilt) * 2.0);
+	if (bk > 0.5) pin *= 1.0 + 0.85 * bStr * saturate(length(tilt) * 2.2);
 #else
 	// (1.26.9c) floors do not hold blood the same everywhere (contact-angle hysteresis: a pool only creeps once its weight
 	// along the fall beats the surface's grip on its edge, so a small pool never moves and a big one may): world-continuous

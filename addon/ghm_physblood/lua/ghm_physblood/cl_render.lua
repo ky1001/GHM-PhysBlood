@@ -380,6 +380,8 @@ function R.Rebuild()
 	pcall(R.ClearAll)
 	GPU.session = string.format("%x", math.random(0, 0xFFFFFF))
 	GPU.mats = {}
+	GPU.matTableDirty = true
+	GPU.fbBlurFrame = -1
 	GPU.matBlit, GPU.matCopyF, GPU.matBake, GPU.matCopy = nil, nil, nil, nil
 	G.Surfaces.pool, G.Entities.pool = {}, {}
 	G.Entities.staticMats = {}
@@ -395,7 +397,18 @@ function R.Rebuild()
 end
 concommand.Add("ghmpb_rebuild", function() R.Rebuild() end, nil, "GHM PhysBlood: make all GPU materials again (blood is cleared)")
 
+local function HasReadbackWork()
+	if G.Surfaces then
+		if next(G.Surfaces.patches) ~= nil then return true end
+		if G.Surfaces.albedoPending and next(G.Surfaces.albedoPending) ~= nil then return true end
+	end
+	if G.Entities and next(G.Entities.domains) ~= nil then return true end
+	if G.Smear and G.Smear.state and next(G.Smear.state) ~= nil then return true end
+	return false
+end
+
 local function ReadbackDraw()
+	if not HasReadbackWork() then return end
 	local P = G.Prof
 	local t = SysTime()
 	local tiles = {}
@@ -659,21 +672,25 @@ local function DrawLayers(rt, main)
 	local ok, err = pcall(function()
 		local t = SysTime()
 		local D = G.Dust
+		local staticDrawn = 0
+		local fbCopied = false
 		if G.Surfaces.HasStatic() or E.HasStatic() then
 			render.UpdateScreenEffectTexture()
 			R.copyFrame = FrameNumber()
-			G.Surfaces.DrawStatic() t = P.Lap("draw:world old", t)
-			drawStatic() t = P.Lap("draw:bodies old", t)
-			if D and D.Any() then D.DrawStatic() t = P.Lap("draw:dust old", t) end
+			fbCopied = true
+			staticDrawn = staticDrawn + (G.Surfaces.DrawStatic() or 0) t = P.Lap("draw:world old", t)
+			staticDrawn = staticDrawn + (drawStatic() or 0) t = P.Lap("draw:bodies old", t)
+			if D and D.Any() then D.DrawStatic() staticDrawn = staticDrawn + 1 t = P.Lap("draw:dust old", t) end
 		end
-		-- (1.26.6) the screen copy for the live layers only when there is live blood to draw (it was made every frame,
-		-- with no blood anywhere too)
+		-- (2.0.0) only re-copy the full-screen framebuffer before live blood if static blood was actually drawn on screen
 		local liveW = not G.Surfaces.HasLive or G.Surfaces.HasLive()
 		local liveB = not E.HasLive or E.HasLive()
 		local liveD = D and D.Any()
 		if liveW or liveB or liveD then
-			render.UpdateScreenEffectTexture()
-			R.copyFrame = FrameNumber()
+			if not fbCopied or staticDrawn > 0 then
+				render.UpdateScreenEffectTexture()
+				R.copyFrame = FrameNumber()
+			end
 			if liveW then G.Surfaces.DrawOverlays() t = P.Lap("draw:world", t) end
 			if liveB then drawOverlays() t = P.Lap("draw:bodies", t) end
 			if liveD then D.DrawLive() P.Lap("draw:dust", t) end
@@ -728,10 +745,8 @@ hook.Add("PostDrawTranslucentRenderables", "ghmpb_drops", function(depth, sky, s
 	end
 	if G.Particles.Count() == 0 and #G.Particles.hang == 0 and (not G.Runs or G.Runs.Count() == 0) then return end
 	if not (G.Lite and G.Lite.on) then
-		-- (1.26.8) with less detail the drops refract the screen copy the blood layers made this frame: a full-screen copy
-		-- less (there were up to three a frame)
-		local det = G.Gov and G.Gov.Detail and G.Gov.Detail() or 1
-		if R.copyFrame ~= f or det >= 0.6 then
+		-- (2.0.0) reuse the screen copy already made by DrawLayers on this frame instead of forcing a 4th full-screen copy
+		if R.copyFrame ~= f then
 			render.UpdateScreenEffectTexture()
 			R.copyFrame = f
 		end
@@ -781,7 +796,6 @@ function R.ClearAll()
 	G.Surfaces.Clear()
 	G.Wounds.Clear()
 	if G.Runs then G.Runs.Clear() end
-	if G.Tendrils then G.Tendrils.Clear() end
 	if G.Blades then G.Blades.Clear() end
 	if G.Water then G.Water.Clear() end
 	if G.Smear then G.Smear.Clear() end
@@ -806,6 +820,7 @@ end
 hook.Add("PostCleanupMap", "ghmpb_clear", function() R.ClearAll() end)
 cvars.AddChangeCallback("ghmpb_enable", function(_, _, new) if tonumber(new) == 0 then R.ClearAll() end end, "ghmpb_render")
 cvars.AddChangeCallback("ghmpb_quality", function() R.ClearAll() end, "ghmpb_render")
+cvars.AddChangeCallback("ghmpb_ultra_512", function() R.ClearAll() end, "ghmpb_render")
 concommand.Add("ghmpb_clear", function()
 	R.ClearAll()
 	-- (1.26.7) the Crisis Response Blood splats laid as engine decals (on props, or with ghmpb_splat_mesh 0): cleared with

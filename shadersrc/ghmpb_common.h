@@ -398,12 +398,12 @@ void ghmpb_handClip(float code, float hand)
 	if (code > 0.5) clip(code < 1.5 ? hand : -hand);
 }
 
-// ------------------------------------------------------------------ reflection probe atlas (1.25.0, cl_probes.lua)
-// 1024 x 1024 (1.25.1; was 512): six 128 x 128 cube faces (3 per row from (0, 0)), six 32 x 32 blurred faces (in a row from
-// (0, 256)), data at x >= 384 (see ghmpb_shade.h), the floor mirror 1024 x 512 from (0, 512). The faces as render.RenderView
-// draws them from Source angles - screen x along the view's right, y along its up: +X (0 0 0), -X (0 180 0), +Y (0 90 0),
-// -Y (0 -90 0), +Z (-90 0 0), -Z (90 0 0)
-#define GHMPB_PA 1024.0
+// ------------------------------------------------------------------ reflection probe atlas (cl_probes.lua: P.ATLAS = 512)
+// 512 x 512: six 128 x 128 cube faces (3 per row from (0, 0)), six 32 x 32 blurred faces (in a row from
+// (0, 256)), data at x >= 384 (see ghmpb_shade.h). The faces as render.RenderView draws them from Source angles -
+// screen x along the view's right, y along its up: +X (0 0 0), -X (0 180 0), +Y (0 90 0), -Y (0 -90 0), +Z (-90 0 0), -Z (90 0 0)
+#define GHMPB_PA 512.0
+#define GHMPB_FLOOR_MIRROR 0
 // face of a direction and where on it (-1..1)
 float3 ghmpb_cubeFace(float3 d)
 {

@@ -629,12 +629,18 @@ local function FarPath(f)
 	while t < life do
 		local ax, ay, az, at = x, y, z, t
 		local avx, avy, avz = vx, vy, vz
-		for _ = 1, 8 do
-			local sp = math.sqrt(vx * vx + vy * vy + vz * vz)
-			local k = math.exp(-kb * DragCd(sp * 0.01905, dM) * sp * FAR_DT)
-			vx, vy, vz = vx * k, vy * k, vz * k + g * FAR_DT
-			x, y, z = x + vx * FAR_DT, y + vy * FAR_DT, z + vz * FAR_DT
-			t = t + FAR_DT
+		local N = G.Native
+		if N and N.v6 then
+			x, y, z, vx, vy, vz = N.FarStep(x, y, z, vx, vy, vz, r, FAR_DT, g, 8)
+			t = t + FAR_DT * 8
+		else
+			for _ = 1, 8 do
+				local sp = math.sqrt(vx * vx + vy * vy + vz * vz)
+				local k = math.exp(-kb * DragCd(sp * 0.01905, dM) * sp * FAR_DT)
+				vx, vy, vz = vx * k, vy * k, vz * k + g * FAR_DT
+				x, y, z = x + vx * FAR_DT, y + vy * FAR_DT, z + vz * FAR_DT
+				t = t + FAR_DT
+			end
 		end
 		a:SetUnpacked(ax, ay, az)
 		b:SetUnpacked(x, y, z)
@@ -930,7 +936,7 @@ function P.Draw()
 		B3[n] = false
 	end
 	if nat then
-		local d, dn = G.Native.RenderRaw()
+		local d, dn = G.Native.RenderRaw(ex, ey, ez, fx, fy, fz, cosV, 3000)
 		if d then for i = 1, dn or #d, 8 do add(d[i], d[i + 1], d[i + 2], d[i + 3], d[i + 4], d[i + 5], d[i + 6], d[i + 7]) end end
 	else
 		for i = 1, #list do local p = list[i] add(p.x, p.y, p.z, p.vx, p.vy, p.vz, p.r, p.stretch, p.btype or 0, math.floor((p.oxy or 0.75) * 9 + 0.5)) end

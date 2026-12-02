@@ -362,7 +362,8 @@ local function StepSlide(h, dt)
 	local drag = (2.2 + 3.0 * rough) * sp + (40 + 90 * rough)
 	if sp > 1e-3 then v:Mul(math.max(sp - drag * dt, 0) / sp) end
 	local steepFace = N.z <= 0.966
-	if not steepFace then v = v + gt * (0.3 * dt) end
+	-- Apply tangential gravity on both floors and steep walls so oblique upward impacts arc downward naturally instead of skidding straight up walls
+	v = v + gt * ((steepFace and 0.65 or 0.3) * dt)
 	v = v - N * v:Dot(N)
 	sp = v:Length()
 	h.v, h.speed = v, sp

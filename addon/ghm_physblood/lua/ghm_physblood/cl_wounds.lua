@@ -490,6 +490,25 @@ end
 --    when the shot came straight down)
 -- Drop sizes follow a power law (many specks of a few tenths of a mm, a few drops of 2 mm), so it reads as a spray of dots
 -- with a few bigger drops, not as a star.
+local function DownTangent(nrm)
+	local d = Vector(0, 0, -1) - nrm * (-nrm.z)
+	if d:LengthSqr() > 1e-4 then d:Normalize() return d end
+	return Vector(0, 0, -1)
+end
+
+-- When GHM FLESH draws detailed layered wounds/craters, anchor PhysBlood's initial stain to the lower gravity rim
+-- of the wound as a downward trickle so it adheres to the wound edge instead of burying the wound center in red.
+local function StampWoundRim(E, ent, pos, nrm, vel, r, vol, kind, stretch, bone, woundX, fleshOn, shift)
+	if not fleshOn then
+		E.Impact(ent, pos, nrm, vel, r, vol, kind, 0, stretch, 0.85, bone, woundX)
+		return
+	end
+	local dn = DownTangent(nrm)
+	local edgePos = pos + dn * (shift or 0.9)
+	local flowVel = dn * 55 + vel * 0.25
+	E.Impact(ent, edgePos, nrm, flowVel, r * 0.72, vol * 0.24, kind, 0, math.max(stretch or 1, 1.85), 0.75, bone, woundX)
+end
+
 local streakTr = { mask = MASK_SOLID_BRUSHONLY }
 local function GaussA() return (math.random() + math.random() + math.random() - 1.5) * 1.414 end
 function W.RadialStreaks(fp, up, dir, n, oxy, btype)
@@ -647,6 +666,7 @@ function W.OnHit(ent, pos, dir, dmg, dmgtype, hitgroup, fatal, attacker, retry, 
 
 	local cv = G.cv
 	local woundMul = cv.sWound:GetFloat()
+	local fleshOn = G.Holes and G.Holes.FleshActive and G.Holes.FleshActive() or false
 	local slash = bit.band(dmgtype, DMG_SLASH) ~= 0 and bit.band(dmgtype, bit.bor(DMG_BULLET, DMG_BUCKSHOT)) == 0
 	local club = bit.band(dmgtype, DMG_CLUB) ~= 0
 	local Fo = G.Forensic
@@ -662,14 +682,14 @@ function W.OnHit(ent, pos, dir, dmg, dmgtype, hitgroup, fatal, attacker, retry, 
 	if slash then
 		local sweep = MeleeArc(ent, surf, nrm, dir, S, btype, false, rox, bladesOn and Bl.Sweep(attacker) or nil, bone) or dir
 		if G.VAT then G.VAT.OnBlunt(surf, nrm, -sweep, S, btype, ent, bone) end
-		if woundMul > 0 then E.Impact(ent, surf, nrm, sweep * 400, 0.35 * math.sqrt(S), 260 * S * woundMul, 2, 0, 3.0, 0.9, bone, woundX) end
+		if woundMul > 0 then StampWoundRim(E, ent, surf, nrm, sweep * 400, 0.44 * math.sqrt(S), 420 * S * woundMul, 2, 3.0, bone, woundX, fleshOn, 1.0) end
 		if bladesOn and not corpseHit then
 			Bl.Load(attacker, S, btype, dmgtype, BloodAtSite(b, ent, surf, bone), rox)
 		elseif Fo and attacker and G.cv.castoff:GetBool() and not corpseHit then
 			Fo.CastOff(attacker, surf, S, btype, 0.25 * S + BloodAtSite(b, ent, surf, bone) * 0.3)
 		end
 	elseif pen or blast then
-		if woundMul > 0 then E.Impact(ent, surf, nrm, dir * 50, 0.32 * math.sqrt(S), 220 * S * woundMul, 2, 0, 1, 0.85, bone, woundX) end
+		if woundMul > 0 then StampWoundRim(E, ent, surf, nrm, dir * 50, 0.40 * math.sqrt(S), 340 * S * woundMul, 2, 1, bone, woundX, fleshOn, 0.85) end
 		if blast and Fo then
 			W.Blast(ent, b, blastPos or (surf - dir * 48), dir, dmg, S, btype, fatal, corpseHit, worldDone)
 		elseif Fo and bullet then
@@ -745,7 +765,7 @@ function W.OnHit(ent, pos, dir, dmg, dmgtype, hitgroup, fatal, attacker, retry, 
 			ex, en, xb = U.SnapToMesh(ent, ex, en, xb, true)
 			exitWound = { xb = xb, ex = ex, en = en }
 			if G.Holes then G.Holes.FromBullet(ent, xb, ex, dir, bal, balE, 1) end   -- (1.26.10) and where it came out
-			if woundMul > 0 then E.Impact(ent, ex, en, dir * 80, 0.42 * math.sqrt(S), 380 * S * woundMul, 2, 0, 1, 0.8, xb, woundX) end
+			if woundMul > 0 then StampWoundRim(E, ent, ex, en, dir * 80, 0.50 * math.sqrt(S), 540 * S * woundMul, 2, 1, xb, woundX, fleshOn, 1.1) end
 		end
 		if Fo then
 			if not worldDone then
@@ -784,9 +804,10 @@ function W.OnHit(ent, pos, dir, dmg, dmgtype, hitgroup, fatal, attacker, retry, 
 			end
 		end
 	end
-	if not corpseHit and (pen or (dmg > 20 and math.random() < math.max(trauma.weep, 0.25))) then
-		AddEmitter(b, { kind = "weep", bone = bone, lpos = lp, lnrm = ln, rate = 0.35 * S, reservoir = 9 * S, stop = now + 30,
-			surface = 0.85, radius = 0.3, oxy = rox * 0.9 })
+	if not corpseHit and (pen or (dmg > 16 and math.random() < math.max(trauma.weep, 0.35))) then
+		-- Living NPC wounds visibly saturate clothing/skin AND actively shed dripping blood trails as the NPC moves
+		AddEmitter(b, { kind = "weep", bone = bone, lpos = lp, lnrm = ln, rate = 1.25 * S, reservoir = 32 * S, stop = now + 48,
+			surface = 0.60, radius = 0.38, oxy = rox * 0.92 })
 		local deadBody = b.dead or (ent:IsRagdoll() and not G.LivingRagdoll(ent))
 		if deadBody and pen and not fatal and not replacedFallback then
 			local poolMul = cv.poolsize:GetFloat()
@@ -799,10 +820,10 @@ function W.OnHit(ent, pos, dir, dmg, dmgtype, hitgroup, fatal, attacker, retry, 
 	end
 
 	local art = cv.sArtery:GetFloat()
-	if pen and dmg >= 12 and cv.arterial:GetBool() and art > 0 and math.random() < math.min(1, trauma.artery * math.max(1, art * 0.5)) then
-		AddEmitter(b, { kind = "artery", name = trauma.arteryName, bone = bone, lpos = lp, lnrm = ln, rate = 3.2 * S * art,
-			reservoir = 70 * S * art, stop = now + 32, surface = 0.2, radius = 0.35, pulseHz = 1.25, art = art,
-			jet = U.RandRange(150, 280) * math.min(math.sqrt(art), 1.4), oxy = 1.0 })
+	if pen and dmg >= 10 and cv.arterial:GetBool() and art > 0 and math.random() < math.min(1, trauma.artery * 1.45 * math.max(1, art * 0.55)) then
+		AddEmitter(b, { kind = "artery", name = trauma.arteryName, bone = bone, lpos = lp, lnrm = ln, rate = 3.6 * S * art,
+			reservoir = 85 * S * art, stop = now + 36, surface = 0.22, radius = 0.38, pulseHz = 1.35, art = art,
+			jet = U.RandRange(165, 295) * math.min(math.sqrt(art), 1.45), oxy = 1.0 })
 	end
 
 	-- (1.26.7) spurts from the wound after the hit (Universal Directional Blood style): out of the exit wound along the
@@ -866,20 +887,20 @@ function W.OnHit(ent, pos, dir, dmg, dmgtype, hitgroup, fatal, attacker, retry, 
 		local delay = trauma.delayed and U.RandRange(1.0, 4.0) or 0
 		local hb = sk.head or sk.headGuess
 		if roll(noseC) then
-			AddEmitter(b, { kind = "nose", bone = hb, outlet = "nose", rate = 0.22 * S, reservoir = 7 * S, start = now + delay * 0.5,
-				stop = now + 50, surface = 0.92, radius = 0.12, oxy = 0.7 })
+			AddEmitter(b, { kind = "nose", bone = hb, outlet = "nose", rate = 0.18 * S, reservoir = 6 * S, start = now + delay * 0.5,
+				stop = now + 50, surface = 0.35, radius = 0.10, oxy = 0.78 })
 		end
 		if roll(mouthC) then
-			AddEmitter(b, { kind = "mouth", bone = hb, outlet = "mouth", rate = 0.3 * S, reservoir = 12 * S, start = now + delay,
-				stop = now + 55, surface = 0.85, radius = 0.22, oxy = (region == A.CHEST) and 0.95 or 0.7,
+			AddEmitter(b, { kind = "mouth", bone = hb, outlet = "mouth", rate = 0.24 * S, reservoir = 10 * S, start = now + delay,
+				stop = now + 55, surface = 0.32, radius = 0.16, oxy = (region == A.CHEST) and 0.95 or 0.78,
 				spit = (region == A.CHEST or region == A.NECK) and 0.35 or 0.1 })
 		end
 		if roll(earC) then
 			local side = 0
 			local f = W.FaceFrame(ent)
 			if f and not blast then side = (surf - f.eyes):Dot(f.R) >= 0 and 1 or -1 end
-			AddEmitter(b, { kind = "ear", bone = hb, outlet = "ear", side = side, rate = 0.09 * S, reservoir = 3.5 * S,
-				start = now + U.RandRange(0.5, 2.5), stop = now + 70, surface = 0.95, radius = 0.12, oxy = 0.55 })
+			AddEmitter(b, { kind = "ear", bone = hb, outlet = "ear", side = side, rate = 0.08 * S, reservoir = 3.0 * S,
+				start = now + U.RandRange(0.5, 2.5), stop = now + 70, surface = 0.42, radius = 0.10, oxy = 0.65 })
 		end
 		if trauma.cough > 0 and pen and G.cv.cough:GetBool() and math.random() < trauma.cough then
 			b.coughUntil = math.max(b.coughUntil or 0, now + 25 * math.min(S, 1.5))
@@ -954,8 +975,8 @@ function W.OnDeath(ent, region, bloodless, retry)
 	end
 	local hb = sk and (sk.head or sk.headGuess)
 	if hb and not bloodless and (region == A.HEAD or region == A.NECK or region == A.CHEST) and G.cv.facebleed:GetBool() then
-		AddEmitter(b, { kind = "mouth", bone = hb, outlet = "mouth", rate = 0.7, reservoir = 30, start = now + U.RandRange(0.5, 2),
-			stop = now + 60, surface = 0.8, radius = 0.25, oxy = 0.8 })
+		AddEmitter(b, { kind = "mouth", bone = hb, outlet = "mouth", rate = 0.28, reservoir = 18, start = now + U.RandRange(0.5, 2),
+			stop = now + 60, surface = 0.32, radius = 0.16, oxy = 0.82 })
 		if math.random() < 0.5 then
 			AddEmitter(b, { kind = "nose", bone = hb, outlet = "nose", rate = 0.25, reservoir = 8, start = now + U.RandRange(1, 3),
 				stop = now + 60, surface = 0.9, radius = 0.12, oxy = 0.7 })
@@ -1006,19 +1027,32 @@ function W.AddSpurts(b, ent, bone, lp, ln, dir, dmg, oxy)
 	k = k * math.Clamp(0.35 + 0.65 * detail / 0.6, 0.35, 1)
 	local now = CurTime()
 	local n = math.Clamp(math.floor(dmg / 15 * k + math.random() * 0.6), 1, math.floor(5 * math.max(k, 1)))
+	local spurtCount, oldestSpurt = 0, nil
 	for _, e in ipairs(b.emitters) do
 		if e.kind == "spurt" then
-			-- the newest wound spurts (the older spurts carry on from it)
-			e.n = math.min((e.n or 0) + n, 10)
-			e.bone, e.lpos, e.lnrm = bone, lp, ln
-			e.lpv, e.lnv = nil, nil
-			e.shot, e.dmg = Vector(dir), math.max(e.dmg or 0, dmg)
-			e.stop = math.max(e.stop, now + 20)
-			return e
+			spurtCount = spurtCount + 1
+			if not oldestSpurt or (e.start or 0) < (oldestSpurt.start or 0) then oldestSpurt = e end
+			-- Only merge if it hit the SAME bone near the same wound; allow up to 3 independent spurting wounds on an NPC!
+			if e.bone == bone and e.lpos and e.lpos:DistToSqr(lp) < 12 then
+				e.n = math.min((e.n or 0) + n, 10)
+				e.lpos, e.lnrm = lp, ln
+				e.lpv, e.lnv = nil, nil
+				e.shot, e.dmg = Vector(dir), math.max(e.dmg or 0, dmg)
+				e.stop = math.max(e.stop, now + 22)
+				return e
+			end
 		end
 	end
-	return AddEmitter(b, { kind = "spurt", bone = bone, lpos = lp, lnrm = ln, n = n, nextT = now + U.RandRange(0.1, 0.4),
-		shot = Vector(dir), dmg = dmg, rate = 0, reservoir = 1e9, stop = now + 20, surface = 0, radius = 0.3, oxy = oxy or 0.9 })
+	if spurtCount >= 3 and oldestSpurt then
+		oldestSpurt.n = math.min((oldestSpurt.n or 0) + n, 10)
+		oldestSpurt.bone, oldestSpurt.lpos, oldestSpurt.lnrm = bone, lp, ln
+		oldestSpurt.lpv, oldestSpurt.lnv = nil, nil
+		oldestSpurt.shot, oldestSpurt.dmg = Vector(dir), math.max(oldestSpurt.dmg or 0, dmg)
+		oldestSpurt.stop = math.max(oldestSpurt.stop, now + 22)
+		return oldestSpurt
+	end
+	return AddEmitter(b, { kind = "spurt", bone = bone, lpos = lp, lnrm = ln, n = n, nextT = now + U.RandRange(0.0, 0.04),
+		shot = Vector(dir), dmg = dmg, rate = 0, reservoir = 1e9, stop = now + 22, surface = 0, radius = 0.34, oxy = oxy or 0.9 })
 end
 
 local function Spurt(b, ent, e, now, dt, vel, cf)
@@ -1232,7 +1266,7 @@ local function Tick(b, dt)
 					if floorFrac > 0 and dragSp <= 25 then
 						if not e.poolStart then
 							e.poolStart = now
-							e.poolT = now + U.RandRange(0.18, 0.32)
+							e.poolT = now + U.RandRange(0.03, 0.08)
 						end
 						local seep = math.Clamp((now - e.poolStart) / 3.2, 0.08, 1.0)
 						seep = seep * seep * (3 - 2 * seep)
@@ -1255,9 +1289,12 @@ local function Tick(b, dt)
 				local free = rest - surfaceVol
 				if d then
 					e.surfAcc = (e.surfAcc or 0) + surfaceVol
-					if now >= (e.surfT or 0) or e.surfAcc > 400 then
-						e.surfT = now + 0.2 * (G.Gov and G.Gov.WoundTickMul(ent) or 1)
-						E.Impact(ent, pos, nrm, vector_origin, e.radius, e.surfAcc, 1, 0, 1, 0, e.bone, { oxy = e.oxy, btype = b.btype })
+					if now >= (e.surfT or 0) or e.surfAcc > 65 then
+						e.surfT = now + 0.16 * (G.Gov and G.Gov.WoundTickMul(ent) or 1)
+						local feed = math.min(e.surfAcc, 65)
+						local dn = DownTangent(nrm or Vector(0, 0, 1))
+						E.Impact(ent, pos, nrm, dn * 42, math.min(e.radius or 0.3, 0.28), feed, 1, 0, 2.2, 0.35, e.bone, { oxy = e.oxy, btype = b.btype })
+						free = free + (e.surfAcc - feed)
 						e.surfAcc = 0
 					end
 				else free = rest end
@@ -1308,11 +1345,17 @@ local function Tick(b, dt)
 							return p + n * 0.2, ent:GetVelocity() + n * 14
 						end, b.btype, ent, math.Clamp(free / dt / 900, 0.4, 0.75), 0.16)
 					end
-					if e.acc > 35 then
+					if e.acc > 22 then
 						local sp = (e.spit or 0) > 0 and math.random() < e.spit
 						if sp then
 							P.Spray({ pos = pos + nrm * 0.3, dir = nrm, cone = 0.4, count = 6, speedMin = 50, speedMax = 160, r0 = 0.45,
 								spread = 0.5, owner = ent, oxy = e.oxy, btype = b.btype, ownerGrace = 0.15, base = vel })
+						elseif not b.dead and not ent:IsRagdoll() and vel:Length2DSqr() > 324 then
+							-- Wounded living NPC on the move: shed velocity-inheriting drops that leave directional walking trails
+							local dropR = math.Clamp((e.acc / 4.18879) ^ (1 / 3), 1.15, 2.35)
+							P.Spawn({ pos = pos + (nrm or Vector(0, 0, -1)) * 0.35,
+								vel = vel * 0.85 + (nrm or vector_origin) * 12 + Vector(U.RandRange(-10, 10), U.RandRange(-10, 10), -22),
+								r = dropR, owner = ent, oxy = e.oxy, btype = b.btype, stretch = 1.45, spin = U.RandRange(-10, 10), ownerGrace = 0.14 })
 						else
 							P.Hang(pos + nrm * 0.2, vel + nrm * 3, e.acc, ent, e.oxy, b.btype)
 						end

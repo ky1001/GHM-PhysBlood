@@ -6,8 +6,8 @@
 #        the Garry's Mod module headers from https://github.com/Facepunch/gmod-module-base
 #        (cloned to native/gmod-module-base, or point GMOD_MODULE_BASE at your copy)
 #
-# Output: native/out/gmcl_ghmpb_native_v5_win64.dll (x86-64 branch of GMod)
-#         native/out/gmcl_ghmpb_native_v5_win32.dll (main branch of GMod)
+# Output: native/out/gmcl_ghmpb_native_v6_win64.dll (x86-64 branch of GMod)
+#         native/out/gmcl_ghmpb_native_v6_win32.dll (main branch of GMod)
 #   -> copy to garrysmod/lua/bin/
 #
 # GitHub Actions runs this same script for every release (.github/workflows/build.yml).
@@ -21,6 +21,6 @@ if [ ! -f "$BASE/include/GarrysMod/Lua/Interface.h" ]; then
 fi
 mkdir -p out
 FLAGS="-std=c++17 -O2 -Wall -shared -static -static-libgcc -static-libstdc++ -s -I$BASE/include"
-x86_64-w64-mingw32-g++ $FLAGS -o out/gmcl_ghmpb_native_v5_win64.dll ghm_physblood.cpp
-i686-w64-mingw32-g++   $FLAGS -o out/gmcl_ghmpb_native_v5_win32.dll ghm_physblood.cpp
+x86_64-w64-mingw32-g++ $FLAGS -o out/gmcl_ghmpb_native_v6_win64.dll ghm_physblood.cpp
+i686-w64-mingw32-g++   $FLAGS -o out/gmcl_ghmpb_native_v6_win32.dll ghm_physblood.cpp
 ls -la out/gmcl_*.dll

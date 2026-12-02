@@ -301,10 +301,14 @@ function GPU.FillAtlas(rt)
 		GPU.ClearTo(rt, 0.4, 0.5, 0.5, 0.5)
 	end
 end
+GPU.matTableDirty = true
 function GPU.UploadMatTable(force)
 	local now = RealTime()
-	if not force and now < GPU.matTableT then return end
-	GPU.matTableT = now + 2
+	-- (2.0.0) eliminate the 2-second 42 MB 2048x2048 RGBA16F atlas re-blit & mipgen hitch:
+	-- upload once on init / setting change / material rebuild, with a gentle 60 s alt-tab safety refresh
+	if not force and not GPU.matTableDirty and now < GPU.matTableT then return end
+	GPU.matTableDirty = false
+	GPU.matTableT = now + 60
 	local rt = GPU.MatTable()
 	if GPU.atlasOn then
 		GPU.matTableListA = GPU.matTableListA or GPU.MatTableList(GPU.MATTAB_X, GPU.MATTAB_Y)
@@ -321,6 +325,7 @@ function GPU.UploadMatTable(force)
 	GPU.Quads(GPU.MATTAB_W, GPU.MATTAB_H, GPU.matTableList)
 	render.PopRenderTarget()
 end
+cvars.AddChangeCallback("ghmpb_pool_detail", function() GPU.matTableDirty = true end, "ghmpb_gpu_atlas")
 -- (1.26.12) "Glossy blood" (ghmpb_glossy): Fresnel F0 0.065 instead of the physical 0.027 on wet world blood (+ 8192 in
 -- the reflection word, read by the 1.26.12 world surface shaders only - not with DirectX 11 or an older shader pack)
 function G.Glossy()
@@ -372,9 +377,12 @@ function GPU.FBBlurMat()
 	return GPU.matFBBlur
 end
 
-function GPU.UpdateFBBlur(sw, sh)
+function GPU.UpdateFBBlur(sw, sh, force)
 	sw, sh = math.max(sw or ScrW(), 1), math.max(sh or ScrH(), 1)
 	local rt = GPU.FBBlur(sw, sh)
+	local f = FrameNumber()
+	if not force and GPU.fbBlurFrame == f then return rt end
+	GPU.fbBlurFrame = f
 	local mat = GPU.FBBlurMat()
 	GPU.SetC(mat, 0, 1 / sw, 1 / sh, 1, 0)
 	render.PushRenderTarget(rt)

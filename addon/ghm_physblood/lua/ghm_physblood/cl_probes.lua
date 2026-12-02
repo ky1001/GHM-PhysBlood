@@ -84,6 +84,7 @@ function P.DataTexels(pos, radius, valid, lights)
 	local hz, lz = U16(pos.z)
 	px(384, 0, hx, lx, hy, ly)
 	px(385, 0, hz, lz, (radius or 0) / 8, valid and 255 or 0)
+	px(388, 0, 0, 0, 0, 0)
 	for i = 1, 4 do
 		local l = lights and lights[i]
 		if l then

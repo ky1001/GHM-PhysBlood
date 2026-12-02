@@ -216,8 +216,21 @@ function L.Apply(mat, info, rough, c2w, layerWord, elemWord, reflMul, gloss)
 	GPU.SetC(mat, 3, info.col.x, info.col.y, info.col.z, (fpos and 1 or 0) + 2 * (elemWord or 0))
 	local fx, fy, fz, dx, dy, dz = 0, 0, 0, 0, 0, -1
 	if fpos then fx, fy, fz, dx, dy, dz = fpos.x, fpos.y, fpos.z, fdir.x, fdir.y, fdir.z end
-	local sd, sc = info.sunDir, info.sunCol
-	GPU.SetRowsN(mat, "$viewprojmat", sd.x, sd.y, sd.z, info.sunVis, sc.x, sc.y, sc.z, envWord,
+	local sd, sc, sv = info.sunDir, info.sunCol, info.sunVis or 0
+	-- (2.0.1) Indoor / shadowed key-light dielectric highlight: when sky sun is occluded, feed Source's
+	-- dominant light-probe direction (info.dir / info.col) at a gentle capped level into SC11/SC12 so wet blood
+	-- pools and body films catch crisp wet highlights indoors with zero extra shader temp registers
+	if sv < 0.05 and info.dir and info.col then
+		local c = info.col
+		local lm = c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722
+		if lm > 1e-4 then
+			local scale = math.min(0.42, 0.75 / lm)
+			sd = info.dir
+			sc = Vector(c.x * scale, c.y * scale, c.z * scale)
+			sv = 1.0
+		end
+	end
+	GPU.SetRowsN(mat, "$viewprojmat", sd.x, sd.y, sd.z, sv, sc.x, sc.y, sc.z, envWord,
 		fx, fy, fz, layerWord or 0.999, dx, dy, dz, math.floor(frange or 900) + (fcos or 0.9) * 0.999)
 end
 

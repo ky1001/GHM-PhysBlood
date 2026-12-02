@@ -1188,6 +1188,11 @@ end
 function S.WetAdd(pos, volume, radiusU, now, normal)
 	if not pos or not volume or volume <= 0 then return end
 	local tau = S.WetTau()
+	local N = G.Native
+	if N and N.v6 then
+		N.WetAdd(pos.x, pos.y, pos.z, volume, radiusU or 0, now or CurTime(), tau, normal and normal.z or 0)
+		return
+	end
 	if S.wetN > 6000 then
 		for k, c in pairs(S.wet) do if WetVol(c, now, tau) < 5 then S.wet[k] = nil S.wetN = S.wetN - 1 end end
 	end
@@ -1210,6 +1215,10 @@ end
 -- 0..1: how surely pos lies in wet blood (0 = dry ground, 1 = a wet film of 0.2 mm or more)
 function S.WetAt(pos, now)
 	if not pos then return 0 end
+	local N = G.Native
+	if N and N.v6 then
+		return N.WetAt(pos.x, pos.y, pos.z, now or CurTime(), S.WetTau()) or 0
+	end
 	local c = S.wet[WetKey(pos.x, pos.y, pos.z)]
 	if not c then return 0 end
 	local hmm = WetVol(c, now or CurTime(), S.WetTau()) / WET_AREA
@@ -1292,10 +1301,6 @@ function S.Impact(pos, normal, vel, radiusU, volume, kind, spin, stretch, residu
 			volume = volume - taken
 			if volume < 0.05 then return true end
 		end
-	end
-	if kind == 1 and G.Tendrils and (volume or 0) >= 20 then
-		local taken = G.Tendrils.Feed(p, pos, volume, radiusU, tr, oxy, btype)
-		if taken > 0 then volume = volume - taken end
 	end
 	G.DiagCount("world: impacts painted")
 	if carries and (volume or 0) >= 30 and G.Flies and G.Flies.Note then G.Flies.Note(pos, volume, radiusU, p.center) end
@@ -1664,6 +1669,10 @@ function S.StepAll(dt, now)
 		end
 	end
 	local n0 = #act
+	if n0 == 0 then
+		G.Prof.Count("world patch steps", 0)
+		return 0
+	end
 	for k = 1, n0 do
 		local p = act[k]
 		for m = 1, 4 do
@@ -2194,20 +2203,37 @@ function S.Update(frameDt)
 			baked = baked + 1
 		end
 	end
+	-- (2.0.0) Connected-component pool settling: a multi-patch pool settles together once every patch in the pool is quiet,
+	-- eliminating half-live / half-settled square boundaries inside a single pool.
+	local pGrp, gQuiet = {}, {}
+	local function pRoot(p)
+		local r = p
+		while pGrp[r] ~= r do r = pGrp[r] end
+		while pGrp[p] ~= r do local nx = pGrp[p] pGrp[p] = r p = nx end
+		return r
+	end
+	for _, p in pairs(S.patches) do pGrp[p] = p end
+	for _, p in pairs(S.patches) do
+		for _, nb in ipairs(NB) do
+			local q = Neighbour(p, nb)
+			if q and pGrp[q] then
+				local a, b = pRoot(p), pRoot(q)
+				if a ~= b then pGrp[a] = b end
+			end
+		end
+	end
 	for key, p in pairs(S.patches) do
-		if baked >= 6 then break end
-		if not p.pendingBake and not p.bakeNow and not S.bedJobs[key] and #p.impacts == 0 then
-			local quiet = p.bakeNow or (now - p.touched > settleOf(p))
-			if quiet and not p.bakeNow then
-				for _, nb in ipairs(NB) do
-					local q = Neighbour(p, nb)
-					if q and now - q.touched <= settleOf(q) then quiet = false break end
-				end
-			end
-			if quiet then
-				if aftermath then BakePatch(p) baked = baked + 1
-				elseif now > p.wetUntil + 60 or p.bakeNow then S.RemovePatch(key) end
-			end
+		local r = pRoot(p)
+		if gQuiet[r] == nil then gQuiet[r] = true end
+		if p.pendingBake or S.bedJobs[key] or #p.impacts > 0 or (not p.bakeNow and now - p.touched <= settleOf(p)) then
+			gQuiet[r] = false
+		end
+	end
+	for key, p in pairs(S.patches) do
+		if baked >= 8 then break end
+		if not p.pendingBake and not p.bakeNow and not S.bedJobs[key] and #p.impacts == 0 and gQuiet[pRoot(p)] then
+			if aftermath then BakePatch(p) baked = baked + 1
+			elseif now > p.wetUntil + 60 then S.RemovePatch(key) end
 		end
 	end
 	mark("bake")
@@ -2557,16 +2583,25 @@ local function InView(p)
 end
 S.InView = function(p, eye, fwd) SetEye(eye, fwd) return InView(p) end
 
-local function AftMat(aft)
+local function AftMat(aft, fbBlurRT)
 	local m = aft.mat
 	if not m then
 		GPU.aftMatN = (GPU.aftMatN or 0) + 1
 		m = GPU.Mat("wst" .. GPU.aftMatN, "world_vs30", "surfstatic_ps30", {
 			["$basetexture"] = aft.rt:GetName(), ["$texture1"] = "_rt_FullFrameFB", ["$linearread_texture1"] = 1,
-			["$texture5"] = "ghm_physblood/probe_default", ["$linearread_texture5"] = 1, ["$texture7"] = GPU.MatTable():GetName(),
+			["$texture5"] = "ghm_physblood/probe_default", ["$linearread_texture5"] = 1,
+			["$texture6"] = fbBlurRT and fbBlurRT:GetName() or "_rt_FullFrameFB", ["$linearread_texture6"] = 1,
+			["$texture7"] = GPU.MatTable():GetName(),
 			["$tcsize0"] = 4, ["$tcsize1"] = 4, ["$tcsize2"] = 4, ["$tcsize3"] = 4,
 			["$depthtest"] = 1, ["$cull"] = 0, ["$linearwrite"] = 1 }, true)
 		aft.mat = m
+		aft.fbBlurName = fbBlurRT and fbBlurRT:GetName() or nil
+	elseif fbBlurRT then
+		local bn = fbBlurRT:GetName()
+		if aft.fbBlurName ~= bn then
+			aft.fbBlurName = bn
+			m:SetTexture("$texture6", fbBlurRT)
+		end
 	end
 	return m
 end
@@ -2609,12 +2644,16 @@ function S.DrawStatic()
 	local SetMaterial, LightGet = render.SetMaterial, G.Light.Get
 	local Probes = G.Probes
 	local Elem = G.Elem and G.Elem.Word and G.Elem
+	local fbBlurRT = nil
 	local drawn, updated = 0, 0
 	for _, a in pairs(S.after) do
 		if (a.water or not refr) and InView(a) then
 			local fade = forever and 1 or 1 - math.Clamp((now - a.bakedAt - fadeStart) / 30, 0, 1)
 			if fade > 0 then
-				local mat = AftMat(a.aft)
+				if not fbBlurRT and not refr and render.GetRenderTarget() == nil and GPU.UpdateFBBlur then
+					fbBlurRT = GPU.UpdateFBBlur(sw, sh)
+				end
+				local mat = AftMat(a.aft, fbBlurRT)
 				local light = a.dLight
 				if not light or rt - a.dLightT > 0.5 then
 					light = S.PoolLight(a, 0.5)
@@ -2661,6 +2700,7 @@ function S.DrawStatic()
 	end
 	G.Prof.Count("world old drawn", drawn)
 	G.Prof.Count("world old constants set", updated)
+	return drawn
 end
 
 S.POOL_FADEIN = 0.55
@@ -2769,6 +2809,7 @@ function S.Clear()
 	S.planeTypes = {}
 	S.seepList = {}
 	S.wet, S.wetN = {}, 0
+	if G.Native and G.Native.WetClear then G.Native.WetClear() end
 end
 
 function S.Counts()

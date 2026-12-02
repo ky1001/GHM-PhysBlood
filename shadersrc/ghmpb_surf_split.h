@@ -98,17 +98,17 @@ float topAt(float2 uv)
 #endif
 
 #if GHMPB_SURF_PASS == 2
-// 6-step horizon-weighted screen-space reflection with cross-filtered roughness footprint
+// 4-step horizon-weighted screen-space reflection over pre-blurred quarter-res FBBlur (33% fewer taps, smooth liquid reflection)
 float3 ssr6(PS_INPUT i, float3 P, float3 R, float rough, out float conf)
 {
 	float3 acc = 0;
 	float wsum = 0;
 	float blur = 0.0012 + rough * 0.028;
-	[loop] for (int k = 0; k < 6; k++)
+	[loop] for (int k = 0; k < 4; k++)
 	{
-		// 8, 17, 36, 76, 160, 335 u: tighter near-field contact reflections + further room reach
-		float d = 8.0 * exp2(1.08 * k);
-		float dw = 0.28 + 0.28 * k;
+		// 12, 32, 85, 226 u: crisp near contact + wide room reach using quarter-res Kawase FBBlur
+		float d = 12.0 * exp2(1.41 * k);
+		float dw = 0.35 + 0.42 * k;
 		float4 Q = float4(P + R * d, 1.0);
 		float4 c = float4(dot(Q, i.vp0), dot(Q, i.vp1), dot(Q, i.vp2), dot(Q, i.vp3));
 		if (c.w > 1.0)
@@ -117,9 +117,6 @@ float3 ssr6(PS_INPUT i, float3 P, float3 R, float rough, out float conf)
 			float2 e2 = min(ruv, 1.0 - ruv);
 			float ew = saturate(min(e2.x, e2.y) * 11.0);
 #if GHMPB_ARMA
-			// (Arma pools) the scene reflected from its quarter-res low-pass (AccT: fbblur_ps30), as the Arma hook reflects the
-			// scene from a low mip of it: read from the sharp frame, the reflection ray wandering a pixel or two between
-			// neighbouring pixels picked the floor's bright flecks one pixel at a time - the white dots on sunlit pools
 			acc += ghmpb_reflBoost(ghmpb_toLinear(tex2Dlod(AccT, float4(ruv, 0, 0)).rgb)) * ew * dw;
 #else
 			float3 t = tex2Dlod(FB, float4(ruv, 0, 0)).rgb * 2.0;
@@ -131,7 +128,7 @@ float3 ssr6(PS_INPUT i, float3 P, float3 R, float rough, out float conf)
 			wsum += ew * dw;
 		}
 	}
-	conf = saturate(wsum / 5.88 * 1.2);
+	conf = saturate(wsum / 3.92 * 1.2);
 	return wsum > 1e-3 ? acc / wsum : float3(0, 0, 0);
 }
 #endif
@@ -347,7 +344,9 @@ float4 main(PS_INPUT i) : COLOR
 	float3 albedo = SC18.rgb;
 
 	float lc = ghmpb_luma(fbG);
-	float3 Ns = normalize(Ng - (ddx(lc) * normalize(Tw) + ddy(lc) * normalize(Bw)) * 0.8);
+	// (2.0.1) Clamp & fade fake luma-gradient micro-relief as blood fills in so sharp black tile grout never injects normal dots into pools
+	float2 dLc = clamp(float2(ddx(lc), ddy(lc)), -0.22, 0.22) * (0.45 * (1.0 - smoothstep(0.03, 0.16, h)));
+	float3 Ns = normalize(Ng - (dLc.x * normalize(Tw) + dLc.y * normalize(Bw)));
 	{
 		float2 buv = float2(i.t0.w, i.t1.w);
 		float3 bT, bB;
@@ -527,27 +526,24 @@ float4 main(PS_INPUT i) : COLOR
 		// top of the shader took a temp register through all of it and the shader ran out of them)
 		float w2a = max(SC2.w, -col.g);
 		w2a = w2a - 1024.0 * floor(w2a / 1024.0 + 1e-4);
-		[branch] if (floor(frac(w2a / 32.0) * 8.0 + 0.01) < 0.5)
+		float pairA = ghmpb_pairCodeAt(max(SC1.y, -col.r));
+		[branch] if (floor(frac(w2a / 32.0) * 8.0 + 0.01) < 0.5 && pairA < 0.5)
 		{
-			float hw = hL;
-			// (the blurred scene read again here from the pixel position: kept alive through the layers above, it ran the
-			// shader out of temp registers)
+			// (PhysBlood 2.0.1) Physically-calibrated deep crimson-to-oxblood two-flux optics:
+			//   - strong G/B haemoglobin absorption removes peach/salmon cast on thin wall runs and spatter
+			//   - pure low-G/B crimson scatter with cool undertone replaces flat tomato-ketchup paint
+			//   - smooth asymptotic deep-pool floor keeps thick cores lush dark oxblood, never flat charcoal black
+			float nvT = sqrt(1.0 - (1.0 - NoV * NoV) / 1.82);
+			float hw = hL * ((1.0 / max(nvT, 0.2) + 1.137) / 2.137);
 			float lEA = ghmpb_luma(ghmpb_toLinear(tex2Dlod(ProbeT, float4((i.vpos + 0.5) * SC0.xy, 0, 0)).rgb)) / 0.36;
 			float3 EA = E * (lEA / (1.0 + 0.35 * lEA) / max(ghmpb_luma(E), 1e-4));
 			float oxyA = saturate(saturate(f.oxy) * (1.0 - 0.85 * cf) + (nv - 0.5) * 0.2 * fresh);
-			// (1.26.13: the Arma hook's current absorption, green and blue die within a tenth of a mm: a thin film reads red, not
-			// orange. GHM: the blood "looks transparent". The layer only absorbed: red crossed a 1 mm pool and back at 36 %, so the
-			// pools read as red glass over a light floor. Blood is turbid - the red cells scatter (reduced scattering ~2 / mm in
-			// the red): what crosses it is now taken with that loss as well (a 1 mm pool lets about 1 % back, 0.3 mm about 20 %,
-			// a 0.1 mm smear still 55 %), the layer reaches its own colour that much sooner, and the floor's pattern is gone past
-			// 0.1 mm. Its own colour is a little lighter (Kubelka-Munk with that scattering: R(inf) ~0.3 in the red) so pools keep
-			// their brightness without the floor's light)
-			float3 kap = lerp(float3(0.84, 25.0, 44.0), float3(0.40, 22.0, 40.0), oxyA) + 2.0;
-			float3 Rinf = lerp(float3(0.17, 0.030, 0.015), float3(0.29, 0.042, 0.021), oxyA) * exp(-0.22 * hw) * (1.0 - exp(-kap * hw));
-			float nvT = sqrt(1.0 - (1.0 - NoV * NoV) / 1.82);
-			float3 Tr = exp(-kap * (hw * (1.0 + 1.0 / max(nvT, 0.2))));
-			float opq = smoothstep(0.02, 0.10, hw);
-			float3 colA = (1.0 - sp.Fr) * (EA * (Rinf + Tr * (0.68 * opq)) + Tr * ((1.0 - opq) * fbRefr));
+			float3 kap = lerp(float3(3.6, 48.0, 74.0), float3(2.2, 42.0, 68.0), oxyA);
+			float deepDecay = 0.22 + 0.78 * exp(-0.48 * min(hw, 5.0));
+			float3 Rinf = lerp(float3(0.080, 0.0024, 0.0026), float3(0.180, 0.0046, 0.0048), oxyA) * deepDecay * (1.0 - exp(-kap * hw));
+			float3 Tr = exp(-kap * (hL * (1.0 + 1.0 / max(nvT, 0.2))));
+			float opq = smoothstep(0.03, 0.20, hw);
+			float3 colA = (1.0 - sp.Fr) * (EA * (Rinf + Tr * (0.28 * opq)) * lerp(1.0, min(sp.dmul, 1.0), 0.72) + Tr * ((1.0 - opq) * fbRefr));
 			col = lerp(col, colA, wet);
 		}
 #endif
@@ -873,6 +869,7 @@ float4 main(PS_INPUT i) : COLOR
 	float3 Rr = reflect(-V, normalize(Ng + (N - Ng) * 0.38));
 	float reflConf;
 	float3 reflIn;
+#if GHMPB_FLOOR_MIRROR
 	float4 mh = ghmpb_pt(max(388.0, -Fr.x), 0.0);
 	float mz = ghmpb_u16(mh.x, mh.y) * (32768.0 / 65535.0) - 16384.0;
 	float wM = (mh.z > 0.5 && Ng.z > 0.985 && abs(P.z - mz) < 2.5) ? 1.0 - smoothstep(0.07, 0.22, roughR) : 0.0;
@@ -885,6 +882,7 @@ float4 main(PS_INPUT i) : COLOR
 		reflConf = wM;
 	}
 	else
+#endif
 	{
 		reflIn = ssr6(i, P, Rr, roughR, reflConf);
 		reflConf *= saturate(1.0 - 1.75 * dot(Rr, Ng));

@@ -9,13 +9,14 @@ Everything here is built from the public source code:
   __REPO_URL__
 
 WHAT IS IN THIS ZIP
-  garrysmod\shaders\fxc\ghmpbb74_*.vcs
-      61 compiled GPU shaders (DirectX 9 _ps30/_vs30 and DirectX 11 _ps50/_vs50).
+  garrysmod\shaders\fxc\ghmpbc02_*.vcs
+      34 compiled GPU shaders (DirectX 9, Shader Model 3: _ps30/_vs30).
       Garry's Mod loads them through its screenspace_general material. They run on the graphics card
       only and cannot touch files, the network or the system. Source: shadersrc\ in the repository.
-  garrysmod\lua\bin\gmcl_ghmpb_native_v5_win32.dll and _win64.dll
-      Optional C++ droplet solver (drag, break-up, merging of flying drops), loaded by the mod with
-      require("ghmpb_native_v5"). Built by GitHub Actions from native\ghm_physblood.cpp for every release.
+  garrysmod\lua\bin\gmcl_ghmpb_native_v6_win32.dll and _win64.dll
+      Optional C++ module (flying drops: drag, break-up, merging; culling of off-screen drops; wet-floor and
+      corpse look-ups), loaded by the mod with
+      require("ghmpb_native_v6"). Built by GitHub Actions from native\ghm_physblood.cpp for every release.
       It only uses Garry's Mod's Lua API: no network, no file access. Without it the mod uses its Lua solver.
   Install_GHM_PhysBlood_Shaders.bat / Uninstall_GHM_PhysBlood_Shaders.bat
       Plain batch files. Open them in Notepad to read them. No PowerShell, nothing is downloaded.

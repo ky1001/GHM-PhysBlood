@@ -4,8 +4,8 @@ rem  GHM PhysBlood - shader pack installer
 rem
 rem  A plain batch file: no PowerShell, no downloads, nothing encoded. Open it in Notepad to read it.
 rem  It copies the files from the "garrysmod" folder next to it into your Garry's Mod folder:
-rem    garrysmod\shaders\fxc\ghmpbb74_*.vcs           compiled shaders, source in shadersrc\ on GitHub
-rem    garrysmod\lua\bin\gmcl_ghmpb_native_v5_*.dll    optional C++ droplet solver, source in native\ on GitHub
+rem    garrysmod\shaders\fxc\ghmpbc02_*.vcs           compiled shaders, source in shadersrc\ on GitHub
+rem    garrysmod\lua\bin\gmcl_ghmpb_native_v6_*.dll    optional C++ droplet solver, source in native\ on GitHub
 rem  It shows where it found Garry's Mod and asks before it copies anything. It deletes nothing.
 rem  Older copies of these same files are replaced.
 rem
@@ -19,7 +19,7 @@ echo  GHM PhysBlood - shader pack installer
 echo  -------------------------------------
 echo.
 
-if not exist "%HERE%garrysmod\shaders\fxc\ghmpbb74_surface_ps30.vcs" (
+if not exist "%HERE%garrysmod\shaders\fxc\ghmpbc02_surface_ps30.vcs" (
 	echo  The shader files are not next to this file.
 	echo  Extract the WHOLE zip into a folder first, then run this file from that folder.
 	goto :done
@@ -40,7 +40,7 @@ echo  Garry's Mod found at:
 echo    !GMOD!
 echo.
 echo  This copies:
-echo    61 shader files  to  !GMOD!\garrysmod\shaders\fxc\
+echo    34 shader files  to  !GMOD!\garrysmod\shaders\fxc\
 echo     2 module files  to  !GMOD!\garrysmod\lua\bin\
 echo.
 choice /c YN /m " Copy the GHM PhysBlood shaders and native module there"
@@ -58,13 +58,13 @@ if not errorlevel 1 (
 if not exist "!GMOD!\garrysmod\shaders\fxc\" mkdir "!GMOD!\garrysmod\shaders\fxc"
 if not exist "!GMOD!\garrysmod\lua\bin\" mkdir "!GMOD!\garrysmod\lua\bin"
 set "FAILED="
-copy /y "%HERE%garrysmod\shaders\fxc\ghmpbb74_*.vcs" "!GMOD!\garrysmod\shaders\fxc\" >nul || set "FAILED=1"
-copy /y "%HERE%garrysmod\lua\bin\gmcl_ghmpb_native_v5_win*.dll" "!GMOD!\garrysmod\lua\bin\" >nul || set "FAILED=1"
+copy /y "%HERE%garrysmod\shaders\fxc\ghmpbc02_*.vcs" "!GMOD!\garrysmod\shaders\fxc\" >nul || set "FAILED=1"
+copy /y "%HERE%garrysmod\lua\bin\gmcl_ghmpb_native_v6_win*.dll" "!GMOD!\garrysmod\lua\bin\" >nul || set "FAILED=1"
 
 rem Legacy addon folders that carry an older copy of the shaders: replace those too, so no old one is loaded instead.
 for /d %%D in ("!GMOD!\garrysmod\addons\*") do (
-	if exist "%%~D\shaders\fxc\ghmpbb74_surface_ps30.vcs" (
-		copy /y "%HERE%garrysmod\shaders\fxc\ghmpbb74_*.vcs" "%%~D\shaders\fxc\" >nul || set "FAILED=1"
+	if exist "%%~D\shaders\fxc\ghmpbc02_surface_ps30.vcs" (
+		copy /y "%HERE%garrysmod\shaders\fxc\ghmpbc02_*.vcs" "%%~D\shaders\fxc\" >nul || set "FAILED=1"
 		echo  Also updated the older copy in %%~D\shaders\fxc
 	)
 )

@@ -26,6 +26,8 @@ sampler Aux    : register(s4);
 sampler ProbeT : register(s5);      // (1.25.0: the reflection probe atlas of the blood group, ghmpb_shade.h)
 #if !GHMPB_STATIC
 sampler AccT   : register(s6);
+#elif GHMPB_FBBLUR_STATIC
+sampler FBBlurT : register(s6);     // (PhysBlood 2.0) shared quarter-res linear FBBlur: eliminates 11-tap fbBlur + matches live SSR
 #endif
 // the surface material table (1.18.0, see ghmpb_mat in ghmpb_shade.h)
 sampler MatT   : register(s7);
@@ -60,6 +62,21 @@ float3 ssr(PS_INPUT i, float3 P, float3 R, float rough, out float conf)
 	float blur = 0.0015 + rough * 0.03;
 	[loop] for (int k = 0; k < 4; k++)
 	{
+#if GHMPB_STATIC && GHMPB_FBBLUR_STATIC && GHMPB_ARMA
+		// (PhysBlood 2.0) identical to live surfcoat_ps30 ssr6: eliminates settled-vs-live "lighter square" reflection seam
+		float d = 12.0 * exp2(1.41 * k);
+		float dw = 0.35 + 0.42 * k;
+		float4 Q = float4(P + R * d, 1.0);
+		float4 c = float4(dot(Q, i.vp0), dot(Q, i.vp1), dot(Q, i.vp2), dot(Q, i.vp3));
+		if (c.w > 1.0)
+		{
+			float2 ruv = c.xy / c.w * float2(0.5, -0.5) + 0.5 + 0.5 * SC0.xy;
+			float2 e2 = min(ruv, 1.0 - ruv);
+			float ew = saturate(min(e2.x, e2.y) * 11.0);
+			acc += ghmpb_reflBoost(ghmpb_toLinear(tex2Dlod(FBBlurT, float4(ruv, 0, 0)).rgb)) * ew * dw;
+			wsum += ew * dw;
+		}
+#else
 		// (10, 25, 62, 156 u)
 		float d = 10.0 * exp2(1.32 * k);
 		// the near samples mostly land on the floor right next to the pool: favour the far ones, which carry
@@ -78,8 +95,13 @@ float3 ssr(PS_INPUT i, float3 P, float3 R, float rough, out float conf)
 			acc += ghmpb_reflBoost(ghmpb_toLinear(t * 0.25)) * ew * dw;
 			wsum += ew * dw;
 		}
+#endif
 	}
+#if GHMPB_STATIC && GHMPB_FBBLUR_STATIC && GHMPB_ARMA
+	conf = saturate(wsum / 3.92 * 1.2);
+#else
 	conf = saturate(wsum / 4.0 * 1.2);   // (sum of dw = 4)
+#endif
 	return wsum > 1e-3 ? acc / wsum : float3(0, 0, 0);
 }
 
@@ -93,7 +115,8 @@ float4 fetchFilmA(float2 uv, float tx, bool cubic, out float alt)
 	gOxyF = SC1.x;
 	float4 a = cubic ? ghmpb_cubic(State, uv, tx) : tex2Dlod(State, float4(uv, 0, 0));
 	alt = saturate(a.b);
-	return float4(a.r * a.r * 4.0, a.g * a.g * 4.0, lerp(0.6, 1.0, saturate(ghmpb_layerDry() * 1.5)), smoothstep(0.08, 0.2, a.a));
+	// (PhysBlood 2.0) smooth clot handoff from settled pools (0.35 -> 1.0) instead of abrupt 0.60 jump
+	return float4(a.r * a.r * 4.0, a.g * a.g * 4.0, lerp(0.35, 1.0, saturate(ghmpb_layerDry() * 1.15)), smoothstep(0.08, 0.2, a.a));
 #else
 	float4 st = cubic ? ghmpb_cubic(State, uv, tx) : tex2Dlod(State, float4(uv, 0, 0));
 	float4 ax = cubic ? ghmpb_cubic(Aux, uv, tx) : tex2Dlod(Aux, float4(uv, 0, 0));
@@ -362,13 +385,24 @@ float4 main(PS_INPUT i) : COLOR
 #define GHMPB_LIP 2
 #endif
 	float3 slope;
+	float rimW;
+#if GHMPB_ARMA
+	// (PhysBlood 2.0) identical real-depth texel central-difference meniscus slope & neighbor-dry rimW as surfbase/surfcoat
+	{
+		float2 lo = 0.5 * tx, hi = 1.0 - 0.5 * tx;
+		float hL0 = fetchFilm(clamp(uv - float2(tx, 0), lo, hi), tx, false).x, hR0 = fetchFilm(clamp(uv + float2(tx, 0), lo, hi), tx, false).x;
+		float hU0 = fetchFilm(clamp(uv - float2(0, tx), lo, hi), tx, false).x, hD0 = fetchFilm(clamp(uv + float2(0, tx), lo, hi), tx, false).x;
+		float dhdu = (hR0 - hL0) * 0.5 / tx / 19.05;
+		float dhdv = (hD0 - hU0) * 0.5 / tx / 19.05;
+		slope = dhdu * Tw / max(dot(Tw, Tw), 1e-8) + dhdv * Bw / max(dot(Bw, Bw), 1e-8);
+		rimW = 1.0 - smoothstep(0.15, 0.5, min(min(hL0, hR0), min(hU0, hD0)) / max(h, 0.02));
+	}
+	slope *= lerp(lerp(0.2, 0.08, smoothstep(0.3, 1.2, h)), 1.0, rimW);
+#else
 	if (cubic)
 	{
 		// (snow: the stain melts a hollow - 1.16.0)
 #if !GHMPB_STATIC && GHMPB_LIP == 2
-		// (1.26.9d) a pool a body is bleeding into (Lua sets 1024 in SC2.w on the live layer while it feeds it, see
-		// ghmpb_serumOn - on live layers the serum is never drawn) keeps pushing on: its front stands as a slightly raised,
-		// rounded lip at the edge, gone once the blood gels (a ridge in the film's height around 0.3 mm)
 		float hv = (ghmpb_visH(h, s) + ghmpb_serumOn() * (1.0 - fm.z) * h * exp(1.0 - h * 3.3333)
 		            - ghmpb_mat(1.0, 0.0).z * 0.35 * min(s, 1.0)) / 19.05;
 #elif !GHMPB_STATIC && GHMPB_LIP == 3
@@ -390,17 +424,7 @@ float4 main(PS_INPUT i) : COLOR
 		float dhdv = (ghmpb_visH(hD, s) - ghmpb_visH(hU, s)) * 0.5 / tx / 19.05;
 		slope = dhdu * Tw / max(dot(Tw, Tw), 1e-8) + dhdv * Bw / max(dot(Bw, Bw), 1e-8);
 	}
-
-	// (1.26.10) inside a pool the liquid is level: the simulated height keeps its relief only at the edges - the meniscus, beads,
-	// drops, the lip of a pool being fed: wherever the film thins out within a texel or two. Inside, its texel-sized bumps read
-	// as thick, jelly ripples (GHM: "now it looks like ... depth fluid thick ripples"); the fine surface of the flowing liquid
-	// comes from the flow-mapped ripples (ghmpb_filmSpec) instead
-	float rimW = smoothstep(0.08, 0.3, length(float2(ddx(h), ddy(h))) / ((length(float2(ddx(uv.x), ddy(uv.x))) / tx + 1e-4) * max(h, 0.02)));
-#if GHMPB_ARMA
-	// (Arma pools) deep inside a pool the film's own relief sinks in further (gpb.html: x 0.08 under a pool): the middle of a
-	// pool is a level, smooth liquid surface; the rim keeps its full slope
-	slope *= lerp(lerp(0.2, 0.08, smoothstep(0.3, 1.2, h)), 1.0, rimW);
-#else
+	rimW = smoothstep(0.08, 0.3, length(float2(ddx(h), ddy(h))) / ((length(float2(ddx(uv.x), ddy(uv.x))) / tx + 1e-4) * max(h, 0.02)));
 	slope *= lerp(0.2, 1.0, rimW);
 #endif
 
@@ -409,8 +433,10 @@ float4 main(PS_INPUT i) : COLOR
 	float3 fb = ghmpb_toLinear(fbG);
 	float3 albedo = SC18.rgb;
 	// fake micro relief of the underlying surface from the framebuffer so thin films follow grout / cracks
+	// (2.0.1) clamp & fade as blood fills in so sharp black tile grout never injects normal dots into pools
 	float lc = ghmpb_luma(fbG);
-	float3 Ns = normalize(Ng - (ddx(lc) * normalize(Tw) + ddy(lc) * normalize(Bw)) * 0.8);
+	float2 dLc = clamp(float2(ddx(lc), ddy(lc)), -0.22, 0.22) * (0.45 * (1.0 - smoothstep(0.03, 0.16, h)));
+	float3 Ns = normalize(Ng - (dLc.x * normalize(Tw) + dLc.y * normalize(Bw)));
 	// (1.21.0) the surface's own normal map, where it has one: thin films and dried stains take on its relief (grout, cracks,
 	// grain, pores) - ghmpb_filmPre decides how much by the depth of the blood. Tangent frame from the surface's texture
 	// coordinate (+u, +v, as on the bodies); a self-shadowing ssbump map is turned back into a normal over Source's three
@@ -493,7 +519,11 @@ float4 main(PS_INPUT i) : COLOR
 			        * saturate((fm.z - 0.6) / 0.3) * smoothstep(0.15, 0.7, ghmpb_layerDry());
 		}
 #endif
+#if GHMPB_STATIC && GHMPB_FBBLUR_STATIC
+		float3 fbS = ghmpb_toLinear(tex2Dlod(FBBlurT, float4(suv, 0, 0)).rgb);
+#else
 		float3 fbS = fbBlur(suv);
+#endif
 		float3 E = ghmpb_irradiance(fbS, albedo);
 		// the film shading in two parts with the screen-space reflection in between (see ghmpb_filmSpec)
 		GHMPB_Spec sp = ghmpb_filmSpec(E, saturate(ghmpb_luma(fbS) * 6.0 + 0.05), Ng, P, f, q, 1.0);
@@ -511,6 +541,7 @@ float4 main(PS_INPUT i) : COLOR
 		// Rough and gelled blood keeps the blurred probe
 		// (the texel read tied to the film shading's result: read up front, it was kept alive through the whole film shading
 		// and the shader ran out of temp registers)
+#if GHMPB_FLOOR_MIRROR
 		float4 mh = ghmpb_pt(max(388.0, -sp.Fr.x), 0.0);
 		float mz = ghmpb_u16(mh.x, mh.y) * (32768.0 / 65535.0) - 16384.0;
 		float wM = (mh.z > 0.5 && Ng.z > 0.985 && abs(P.z - mz) < 2.5) ? 1.0 - smoothstep(0.07, 0.22, roughR) : 0.0;
@@ -524,16 +555,15 @@ float4 main(PS_INPUT i) : COLOR
 			reflConf = wM;
 		}
 		else
+#endif
 		{
 			reflIn = ssr(i, P, Rr, roughR, reflConf);
 			// Without a depth buffer the samples cannot tell whether they hit anything: a ray going up (seen from
 			// above, the reflection of the sky or a ceiling) lands on screen on whatever lies beyond the pool - the
 			// floor - so only near-grazing reflections (bodies, walls and props standing around the pool) are taken
 			// from the screen; steeper ones come from the cubemap
-			reflConf *= saturate(1.0 - 1.8 * dot(Rr, Ng));
-			// (1.25.0) with a rendered reflection probe the scene round the pool is in the probe: the screen is only mixed in a
-			// little (its grazing rays land on the floor beyond the pool - it looked as if the pool were see-through)
-			reflConf *= ghmpb_pt(385.0, 0.0).w > 0.5 ? 0.35 : 1.0;
+			reflConf *= saturate(1.0 - 1.75 * dot(Rr, Ng));
+			reflConf *= ghmpb_pt(385.0, 0.0).w > 0.5 ? 0.40 : 1.0;
 		}
 #if GHMPB_SHARP
 		// (1.26.12) the scene's own reflection at the sharp level (ghmpb_sharpScale), the blurred one stays dim: sp.Fr carries
@@ -553,22 +583,22 @@ float4 main(PS_INPUT i) : COLOR
 		float hideK = smoothstep(0.02, 0.3, h);
 		col = ghmpb_filmDiffuse(lerp(fb, E * albedo, hideK), E, f, q, sp, SC18.w, 1.0);
 #if GHMPB_ARMA
-		// (Arma pools v15b) the wet blood in the Arma colours, as the live pool draws it (ghmpb_surf_split.h): a settled pool
-		// baked into the aftermath kept the Kubelka-Munk maroon and changed colour the moment it settled
-		[branch] if (gDbg < 0.5 && q.hL > 0.003)
+		// (PhysBlood 2.0.1) Exact match to live surfbase_ps30 deep crimson-to-oxblood optics (red blood only; alien/other keeps KM)
+		float pairAs = ghmpb_pairCodeAt(max(SC1.y, -col.r));
+		[branch] if (gDbg < 0.5 && q.hL > 0.003 && pairAs < 0.5)
 		{
-			float hw = q.hL;
-			float oxyA = saturate(f.oxy) * (1.0 - 0.85 * q.cf);
-			// (1.26.13: the Arma hook's current absorption + the red cells' scattering, so pools are no longer red glass over the
-			// floor - see ghmpb_surf_split.h)
-			float3 kap = lerp(float3(0.84, 25.0, 44.0), float3(0.40, 22.0, 40.0), oxyA) + 2.0;
-			float3 Rinf = lerp(float3(0.17, 0.030, 0.015), float3(0.29, 0.042, 0.021), oxyA) * exp(-0.22 * hw) * (1.0 - exp(-kap * hw));
 			float NoVa = saturate(dot(sp.N, sp.V));
-			float3 Tr = exp(-kap * (hw * (1.0 + 1.0 / max(sqrt(1.0 - (1.0 - NoVa * NoVa) / 1.82), 0.2))));
-			float opq = smoothstep(0.02, 0.10, hw);
+			float nvTa = sqrt(1.0 - (1.0 - NoVa * NoVa) / 1.82);
+			float hw = q.hL * ((1.0 / max(nvTa, 0.2) + 1.137) / 2.137);
+			float oxyA = saturate(f.oxy) * (1.0 - 0.85 * q.cf);
+			float3 kap = lerp(float3(3.6, 48.0, 74.0), float3(2.2, 42.0, 68.0), oxyA);
+			float deepDecay = 0.22 + 0.78 * exp(-0.48 * min(hw, 5.0));
+			float3 Rinf = lerp(float3(0.080, 0.0024, 0.0026), float3(0.180, 0.0046, 0.0048), oxyA) * deepDecay * (1.0 - exp(-kap * hw));
+			float3 Tr = exp(-kap * (q.hL * (1.0 + 1.0 / max(nvTa, 0.2))));
+			float opq = smoothstep(0.03, 0.20, hw);
 			float lE = ghmpb_luma(fbS) / 0.36;
 			float3 EA = (lE / (1.0 + 0.35 * lE)) * E / max(ghmpb_luma(E), 1e-4);
-			col = lerp(col, (1.0 - sp.Fr) * (EA * (Rinf + Tr * (0.68 * opq)) + Tr * ((1.0 - opq) * fb)) + sp.col, smoothstep(0.003, 0.03, hw));
+			col = lerp(col, (1.0 - sp.Fr) * (EA * (Rinf + Tr * (0.28 * opq)) * lerp(1.0, min(sp.dmul, 1.0), 0.72) + Tr * ((1.0 - opq) * fb)) + sp.col, smoothstep(0.003, 0.03, q.hL));
 		}
 #endif
 		// boiling / acid foam on the wet blood (1.17.0; here, after the film shading, which is at the ps_3_0 register

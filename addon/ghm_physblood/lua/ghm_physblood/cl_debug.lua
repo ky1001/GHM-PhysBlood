@@ -241,7 +241,12 @@ concommand.Add("ghmpb_diag", function()
 	end
 	L("client: enable", G.cv.enable:GetInt(), "pools", G.cv.pools:GetInt(), "quality", G.cv.quality:GetInt(), "max patches", G.cv.maxpatches:GetInt(),
 		"vram MB", G.cv.vram:GetInt(), "| server: enable", G.cv_sv_enable:GetInt(), "suppress engine blood", G.cv_sv_suppress:GetInt())
-	L("native drop solver:", tostring(G.Native and G.Native.Available and G.Native.Available()), tostring(G.Native and G.Native.MODULE))
+	L("native accelerator:", tostring(G.Native and G.Native.Available and G.Native.Available()), tostring(G.Native and G.Native.MODULE),
+		G.Native and G.Native.v6 and "(v6: zero-alloc drops + wet grid + corpse broadphase + far step)" or "")
+	if G.Native and G.Native.Stats then
+		local dc0, dcoal, dbrok, dwet, dcorp = G.Native.Stats()
+		if dc0 then L(string.format("native v6 stats: drops %d, coalesced %d, broken %d, wet cells %d, corpses cached %d", dc0, dcoal, dbrok, dwet, dcorp)) end
+	end
 	local caps = G.Budget.Caps()
 	L("budget: patches", caps.patches, "bodies", caps.ents, "aftermath", caps.aft, "| allocated MB", string.format("%.0f", G.Budget.Allocated()))
 	local live, after = S.Counts()
@@ -251,7 +256,6 @@ concommand.Add("ghmpb_diag", function()
 		local st = G.Runs.stats
 		L("runs: started", st.spawned, "merged", st.merged, "stopped", st.stopped, "reached a floor", st.floor, "dripped off an edge", st.drip, "went round a bend", st.bent)
 	end
-	if G.Tendrils and G.Tendrils.Describe then L(G.Tendrils.Describe()) end
 	if G.DryTime then
 		local env = G.DryEnvNow and G.DryEnvNow()
 		L(string.format("drying: thin blood %.0f s (setting %.0f s, time-lapse x%.1f), clotting %.0f s%s, bodies x%.2f porous x%.2f sealed x%.2f ice/snow x%.2f, soak x%.2f, crust %.2f, conditions %s",

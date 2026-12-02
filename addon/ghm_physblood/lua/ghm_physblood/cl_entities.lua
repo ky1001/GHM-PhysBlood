@@ -1074,7 +1074,7 @@ function E.HasStatic()
 end
 
 function E.DrawStatic()
-	if not G.cv.enable:GetBool() then return end
+	if not G.cv.enable:GetBool() then return 0 end
 	local sw, sh = G.ViewSize()
 	local now = CurTime()
 	local eye = EyePos()
@@ -1082,6 +1082,7 @@ function E.DrawStatic()
 	local absorb = G.BloodAbsorb()
 	local gloss = G.cv.gloss:GetFloat()
 	local dry = G.DryTime()
+	local drawn = 0
 	for ent, d in pairs(E.domains) do
 		if IsValid(d.proxy) and Visible(ent, eye) and HasAft(d) then
 			if NeedsAttach(d, ent) then E.AttachProxy(d, ent) end
@@ -1107,17 +1108,18 @@ function E.DrawStatic()
 						GPU.SetC(mat, 0, 1 / sw, 1 / sh, 1 / sub.size, now)
 						GPU.SetC(mat, 1, d.oxy, E.LookPair(d), GPU.PackZW(normalDepth, sub.surf.fabric or 0, d.btype or 0))
 						G.Light.Apply(mat, light, sub.surf.rough, (sub.bump and 1 or 0) + 4 * (sub.hand or 0), lw, d.el and G.Elem and G.Elem.Word(d.el, true) or 0, dShine)
-						G.Light.ApplySH4(mat, light, dAbs, 1, dGloss, Smooth() + 4 * G.cv.dbgview:GetInt())
+						G.Light.ApplySH4(mat, light, dAbs * 0.55, 1, dGloss, Smooth() + 4 * G.cv.dbgview:GetInt())
 						if probe then G.Probes.Bind(mat, probe) end
 						render.MaterialOverrideByIndex(sub.index, mat)
 						drew = true
 					end
 				end
-				if drew then d.proxy:DrawModel() end
+				if drew then d.proxy:DrawModel() drawn = drawn + 1 end
 				render.MaterialOverrideByIndex()
 			end
 		end
 	end
+	return drawn
 end
 
 function E.DrawOverlays()
@@ -1150,7 +1152,7 @@ function E.DrawOverlays()
 							GPU.SetC(mat, 0, 1 / sw, 1 / sh, 1 / sub.size, now)
 							GPU.SetC(mat, 1, d.oxy, E.LookPair(d), GPU.PackZW(normalDepth, sub.surf.fabric or 0, d.btype or 0))
 							G.Light.Apply(mat, light, sub.surf.rough, (sub.bump and 1 or 0) + 4 * (sub.hand or 0), 0.999, d.el and G.Elem and G.Elem.Word(d.el, true) or 0)
-							G.Light.ApplySH4(mat, light, (d.btype or 0) == 0 and absorb or G.BloodAbsorbFor(d.btype), 1, gloss, mode)
+							G.Light.ApplySH4(mat, light, ((d.btype or 0) == 0 and absorb or G.BloodAbsorbFor(d.btype)) * 0.55, 1, gloss, mode)
 							if probe then G.Probes.Bind(mat, probe) end
 							render.MaterialOverrideByIndex(sub.index, mat)
 							drew = true

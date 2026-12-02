@@ -5,17 +5,17 @@ local M = G.Menu
 local ICON = "ghm_physblood/icon64.png"
 
 M.PRESETS = {
-	{ name = "Low", tip = "Weak GPUs: 256 / 128 cells, 20 Hz, small budgets (about 120 MB of video memory)",
-	  cv = { ghmpb_quality = 1, ghmpb_smooth = 1, ghmpb_sim_hz = 20, ghmpb_max_entities = 6, ghmpb_max_patches = 20,
+	{ name = "Low", tip = "Weak GPUs: 256 / 128 cells, 20 Hz, small budgets (about 110 MB of video memory)",
+	  cv = { ghmpb_quality = 1, ghmpb_ultra_512 = 0, ghmpb_smooth = 1, ghmpb_sim_hz = 20, ghmpb_max_entities = 6, ghmpb_max_patches = 20,
 	         ghmpb_max_particles = 700, ghmpb_aftermath_res = 128, ghmpb_aftermath_max = 200 } },
-	{ name = "Medium", tip = "384 / 256 cells, 30 Hz (about 600 MB of video memory)",
-	  cv = { ghmpb_quality = 2, ghmpb_smooth = 2, ghmpb_sim_hz = 30, ghmpb_max_entities = 12, ghmpb_max_patches = 40,
+	{ name = "Medium", tip = "320 / 192 cells, 25 Hz (about 280 MB of video memory)",
+	  cv = { ghmpb_quality = 2, ghmpb_ultra_512 = 0, ghmpb_smooth = 2, ghmpb_sim_hz = 25, ghmpb_max_entities = 10, ghmpb_max_patches = 32,
 	         ghmpb_max_particles = 1400, ghmpb_aftermath_res = 256, ghmpb_aftermath_max = 400 } },
-	{ name = "High", tip = "512 / 320 cells, 30 Hz (about 1 GB of video memory)",
-	  cv = { ghmpb_quality = 3, ghmpb_smooth = 2, ghmpb_sim_hz = 30, ghmpb_max_entities = 10, ghmpb_max_patches = 48,
+	{ name = "High", tip = "384 / 256 cells (3 mm world texels), 30 Hz (about 450 MB of video memory)",
+	  cv = { ghmpb_quality = 3, ghmpb_ultra_512 = 0, ghmpb_smooth = 2, ghmpb_sim_hz = 30, ghmpb_max_entities = 10, ghmpb_max_patches = 40,
 	         ghmpb_max_particles = 2500, ghmpb_aftermath_res = 256, ghmpb_aftermath_max = 600 } },
-	{ name = "Ultra", tip = "Default: 640 / 512 cells, 45 Hz (about 1.4 GB of video memory, within the default 2048 MB budget; lower the budget on cards under 6 GB)",
-	  cv = { ghmpb_quality = 4, ghmpb_smooth = 2, ghmpb_sim_hz = 45, ghmpb_max_entities = 8, ghmpb_max_patches = 32,
+	{ name = "Ultra", tip = "Default: 512 body / 256 world (3 mm/texel, 5.6x finer than Arma 3), 30 Hz (about 650 MB VRAM; 6x lighter GPU load than legacy 512@45Hz)",
+	  cv = { ghmpb_quality = 4, ghmpb_ultra_512 = 0, ghmpb_smooth = 2, ghmpb_sim_hz = 30, ghmpb_max_entities = 8, ghmpb_max_patches = 32,
 	         ghmpb_max_particles = 4000, ghmpb_aftermath_res = 256, ghmpb_aftermath_max = 800 } },
 }
 
@@ -482,13 +482,14 @@ function M.Build(frame)
 		{ 2, "Smooth + organic edges (recommended)" } })
 	f:ControlHelp("Smoothing interpolates the cell field with a bicubic B-spline, anti-aliases the blood outline and breaks up the grid with a fine organic noise, so trails and pools stay round and soft instead of pixelated.")
 	Slider(f, "Simulation rate (steps / s)", "ghmpb_sim_hz", 10, 60, 0)
+	Check(f, "Ultra 512x512 world patches (4x GPU/VRAM cost)", "ghmpb_ultra_512")
 	f = Form(t, "Budgets")
 	Slider(f, "Max simulated models", "ghmpb_max_entities", 1, 32, 0)
 	Slider(f, "Max simulated world patches", "ghmpb_max_patches", 4, 128, 0)
 	Slider(f, "Max flying droplets", "ghmpb_max_particles", 100, 6000, 0)
-	Check(f, "Use the C++ droplet solver (if installed)", "ghmpb_native")
+	Check(f, "Use the C++ native accelerator (if installed)", "ghmpb_native")
 	f = Form(t, "Frame rate")
-	f:Help("Off by default: the blood keeps its full quality. Turn these on if big fights slow your game down.")
+	f:Help("On by default: keeps full quality near you while scaling distant/hidden blood when frames drop.")
 	Check(f, "Adaptive quality (hold the frame rate)", "ghmpb_perf_adaptive")
 	Slider(f, "Target frame rate", "ghmpb_perf_target_fps", 20, 240, 0)
 	f:ControlHelp("When a lot of blood slows the game down (many bleeding bodies, dismemberment, big pools), blood far away, behind you or no longer moving loses detail first: it simulates less often, settles into the static layer sooner and jets throw fewer, bigger drops. Blood close to the camera keeps its full detail. Console: ghmpb_prof shows where the frame goes.")
@@ -688,8 +689,6 @@ function M.Build(frame)
 	Slider(f, "Runs (0 = off)", "ghmpb_wall_runs", 0, 4, 2)
 	f:ControlHelp("Wet blood on a wall runs once there is more of it than its lower edge can hold: big drops, arterial hits and clusters of spatter shed rivulets that meander down, follow earlier runs, merge, leave a thin trail and stop in a small bead when their blood runs out. Higher: runs start from less blood.")
 	Slider(f, "Run speed", "ghmpb_run_speed", 0.25, 3, 2)
-	Slider(f, "Pool streams (0 = off)", "ghmpb_pool_tendrils", 0, 3, 2)
-	f:ControlHelp("A pool on a smooth, level-looking floor sends out thin straight streams once it holds enough blood: they follow the real slope of the floor and its tiny unevenness, branch now and then, end in a small bead and drip over edges. Rough, porous or soaking floors (carpet, dirt, grass) hold the blood in the pool instead.")
 	Slider(f, "Blood trail from moving bleeders", "ghmpb_bleed_trail", 0, 3, 2)
 	f:ControlHelp("A wounded body that walks or runs drips part of its bleeding along its path (falling drops carry its speed: elongated stains point the way it went). An arterial wound adds a gush of drops on every pulse.")
 	Slider(f, "Blood on melee weapons", "ghmpb_blade_blood", 0, 3, 2)

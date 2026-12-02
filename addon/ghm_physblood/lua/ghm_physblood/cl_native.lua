@@ -3,7 +3,7 @@ G.Native = G.Native or {}
 local N = G.Native
 local mod = N.mod
 local tried = N.tried or false
-N.MODULES = { "ghmpb_native_v5", "ghmpb_native_v4", "ghmpb_native_v3", "ghmpb_native_v2", "ghmpb_native" }
+N.MODULES = { "ghmpb_native_v6", "ghmpb_native_v5", "ghmpb_native_v4", "ghmpb_native_v3", "ghmpb_native_v2", "ghmpb_native" }
 
 local function Installed(name)
 	if util.IsBinaryModuleInstalled then return util.IsBinaryModuleInstalled(name) end
@@ -25,9 +25,10 @@ function N.Load()
 	if ok and ghm_physblood and ghm_physblood.Version then
 		mod = ghm_physblood
 		N.mod = mod
-		N.inPlace = name == "ghmpb_native_v5"
-		N.oxyInData = name == "ghmpb_native_v5" or name == "ghmpb_native_v4"
-		print("[GHM PhysBlood] C++ droplet solver loaded: " .. tostring(mod.Version()))
+		N.v6 = (name == "ghmpb_native_v6") and mod.WetAdd ~= nil
+		N.inPlace = N.v6 or name == "ghmpb_native_v5"
+		N.oxyInData = N.v6 or name == "ghmpb_native_v5" or name == "ghmpb_native_v4"
+		print("[GHM PhysBlood] C++ accelerator loaded: " .. tostring(mod.Version()))
 		return true
 	end
 	print("[GHM PhysBlood] C++ module not installed/loaded - using the Lua droplet solver")
@@ -132,10 +133,28 @@ function N.ForEachRender(fn)
 end
 
 local renderBuf = {}
-function N.RenderRaw()
+function N.RenderRaw(ex, ey, ez, fx, fy, fz, cosV, maxDist)
+	if N.v6 and ex ~= nil then
+		return renderBuf, mod.RenderData(renderBuf, ex, ey, ez, fx, fy, fz, cosV or -1, maxDist or 3000)
+	end
 	if N.inPlace then return renderBuf, mod.RenderData(renderBuf) end
 	local d = mod.RenderData()
 	return d, d and #d or 0
+end
+function N.WetAdd(x, y, z, vol, r, now, tau, nz) if N.v6 then mod.WetAdd(x, y, z, vol, r or 0, now, tau, nz or 0) end end
+function N.WetAt(x, y, z, now, tau) return N.v6 and mod.WetAt(x, y, z, now, tau) or nil end
+function N.WetClear() if N.v6 then mod.WetClear() end end
+function N.CorpseSync(tbl, n) if N.v6 then mod.CorpseSync(tbl, n) end end
+function N.CorpseQuery(ax, ay, az, bx, by, bz, ignoreIdx, outTbl)
+	return N.v6 and mod.CorpseQuery(ax, ay, az, bx, by, bz, ignoreIdx or -1, outTbl) or nil
+end
+function N.FarStep(x, y, z, vx, vy, vz, r, dt, gz, steps)
+	if N.v6 then return mod.FarStep(x, y, z, vx, vy, vz, r, dt, gz, steps) end
+	return nil
+end
+function N.Stats()
+	if N.v6 and mod.Stats then return mod.Stats() end
+	return nil
 end
 function N.Count() return mod.Count() end
 function N.Clear() if mod then mod.Clear() end end

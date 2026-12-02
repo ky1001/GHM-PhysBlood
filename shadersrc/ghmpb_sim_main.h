@@ -189,8 +189,7 @@ float capF(float n) { return clamp(3.0 / max(n, 0.5), (SIM_HF && dot(C13.yz, C13
 #endif
 #define GHMPB_ARMA_EDGES (GHMPB_ARMA_FLOW && GHMPB_FLOOR && !GHMPB_SIMBODY)
 #if GHMPB_ARMA_EDGES
-float edgeArma(float hi, float hj, float4 fi, float4 fjx, float pinI, float pinJ, float cfI, float cfJ, float nI, float nJ, float2 d, bool jValid,
-               float4 sc)
+float edgeArma(float hi, float hj, float4 fi, float4 fjx, float2 vi, float2 vj, float pinI, float pinJ, float cfI, float cfJ, float nI, float nJ, float kI, float kJ, float2 d, bool jValid)
 {
 	float dist = length(d);
 	bool diag = dist > 1.2;
@@ -200,33 +199,41 @@ float edgeArma(float hi, float hj, float4 fi, float4 fjx, float pinI, float pinJ
 	float tilt = 10.0 * dot(C13.yz, d) * fi.w / max(-C13.w, 1.0);
 	float gi = fi.x * 10.0, gj = fjx.x * 10.0 - tilt;
 	float Hi = gi + hi, Hj = gj + hj;
-	bool fwd = Hi > Hj;
+	// (PhysBlood 2.0) symmetric Arma-3 impact momentum carry (gpb_pool.cpp:240): fast arterial spurts streak & pool directionally
+	float vAlong = 0.5 * dot(vi + vj, d) / dist * dxm;
+	float dBias = (Hi - Hj) + 2.0 * vAlong;
+	bool fwd = dBias >= 0.0;
 	float hu = fwd ? hi : hj, hdn = fwd ? hj : hi;
 	float dH = abs(Hi - Hj);
+	float mom = max(0.0, fwd ? vAlong : -vAlong);
 	float hold = C1.z;
-	float slope = dH * 1e-3 / (dist * dxm);
+	float slope = dH * 1e-3 / (dist * dxm) + 0.45 * mom;
 	// (the contact line's curvature: 0.8 in a notch .. 1.8 at a tip; on a slope it eases off as in the Arma solver, so fingers
 	// can run down it)
 	float capf = clamp(3.0 / max(fwd ? nJ : nI, 0.5), 0.8, 1.8);
 	float slp = saturate((length(C13.yz) / max(-C13.w, 1.0) - 0.02) / 0.08);
 	capf = 1.0 + (capf - 1.0) * (1.0 - 0.7 * slp);
-	float need = C1.y * sqrt(max(fwd ? pinJ : pinI, 1e-4)) * capf;
+	float pinR = max(fwd ? pinJ : pinI, 1e-4);
+	// (PhysBlood 2.0.2) Real surface curvature & Gibbs edge pinning on floors:
+	//   * concave seams, tile grout, brick joints & corners (kR > 0) wick blood cleanly ahead of flat slabs
+	//   * convex slab lips & steps (drop > 0.35 mm) hold a sharp contact line until head builds to spill over
+	float kR = fwd ? kJ : kI;
+	float bedDrop = fwd ? ((fi.x - fjx.x) * 10.0) : ((fjx.x - fi.x) * 10.0);
+	float need = C1.y * sqrt(pinR) * capf * (1.0 + 0.85 * saturate((bedDrop - 0.35) / 2.8)) * lerp(1.0, 0.34, saturate(kR));
 	float fall = fwd ? gi - gj : gj - gi;
 	// the front feels the plane's fall over one of the Arma solver's 1.7 cm cells, not over one texel (1.5 - 6 mm): on finer
 	// texels a slope gave the front a fraction of the help it gets in Arma, and pools crept down slopes as one fat front
 	fall += (fwd ? tilt : -tilt) * (max(0.01667 / dxm, 1.0) - 1.0);
-	float head = hu + (fall > 0.0 ? fall * min(1.0, hu / (0.6 * need)) : fall);
+	float head = hu + (fall > 0.0 ? fall * min(1.0, hu / (0.6 * need)) : fall) + mom * 1.4;
 	float cfd = fwd ? cfI : cfJ;
-	float tauY = 0.012 + 3.0 * cfd * cfd;
+	float pinAvg = 0.5 * (pinI + pinJ);
+	float tauY = (0.014 + 0.016 * saturate(pinAvg - 0.35)) * lerp(1.0, 0.55, saturate(kR)) + 3.0 * cfd * cfd;
 	bool ok = hu > hold && slope > 1e-5 && !(hdn < 0.5 * hold && head < need) && (10398.6 * hu * 1e-3 * slope > tauY);
 	float hm = hu * 1e-3;
 	float q = 10398.6 * hm * hm * hm / (0.0135 * (1.0 + 45.0 * cfd * cfd * cfd)) * slope;
 	float move = (diag ? 0.35355 : 1.0) * q * C0.z / dxm * 1000.0;
-	// (slope caps, sc = (beta, 5 / their sum, downhill unit): the ways out of a texel share the per-step caps by exp(beta x their
-	// alignment with downhill), normalised so all eight still add up to the same total; 1 on flat ground)
-	float aF = dot(d, sc.zw) / dist;
-	float wl = sc.x > 0.0 ? exp(sc.x * (fwd ? aF : -aF)) * sc.y : 1.0;
-	move = min(min(move, (diag ? 0.0375 : 0.15) * wl * dH), max(hu - hold, 0.0) * (diag ? 0.04 : 0.16) * wl);
+	float dHCap = dH + 0.45 * mom * dist * dxm * 1000.0;
+	move = min(min(move, (diag ? 0.0375 : 0.15) * dHCap), max(hu - hold, 0.0) * (diag ? 0.04 : 0.16));
 	move = ok ? move : 0.0;
 	return fwd ? move : -move;
 }
@@ -277,7 +284,7 @@ float edgeT(float hi, float hj, float4 fi, float4 fj, float2 vi, float2 vj, floa
 	         // creep faster along the grid axes and pinned pools come out as octagons / hexagons
 	         // (1.19.0b, bodies: 1.3 - runs down skin and clothes spread a little sideways, wider and less even, instead of one
 	         // thin streak of the same width all the way down)
-	         * ((w < 0.99) ? lerp(GHMPB_SIMBODY ? 1.3 : 1.8, 0.7071, press) : 1.0);
+	         * ((w < 0.99) ? lerp(GHMPB_SIMBODY ? 2.15 : 1.8, 0.7071, press) : 1.0);
 	// surface geometry at the contact line: kI / kJ = concavity of the two texels (+ joint bottom / crease,
 	// - edge / ridge)
 	float kR = fwd ? kJ : kI;
@@ -410,25 +417,6 @@ PS_OUTPUT main(PS_INPUT i)
 	float pinMul = fi.z * waterPin(depI);
 #endif
 
-#if GHMPB_ARMA_EDGES
-	// (1.26.13) slope caps for the Arma edges. The per-step caps (15 % of the head difference, 16 % of the blood a link) keep
-	// the explicit step stable, but on fine texels they also cap how fast blood runs down a slope: at 1.5 mm, 45 steps a second,
-	// a quarter of what its flux says (Arma's 1.7 cm cells need no cap there). On a slope the caps lean downhill: each way out
-	// gets exp(beta a) of them (a = its alignment with downhill), normalised so all eight ways still add up to the same total -
-	// as stable as before. beta from the boost wanted, F = tan(slope) x (1.7 cm / texel) x 6.8 (1 = none; Arma's cells: 0.34
-	// at a 1 in 20), fitted for the downhill way (B = 5 e^beta / sum), at most about 3.9
-	float4 slopeC = float4(0, 1, 0, 0);
-	{
-		float gl2 = length(C13.yz);
-		float xF = clamp(gl2 / max(-C13.w, 1.0) * (1.667 / max(fi.w, 1e-3)) * 6.8 - 1.0, 0.0, 2.9);
-		float bS = clamp(((0.13561508 * xF - 0.42935658) * xF + 1.23207771) * xF - 0.04201995, 0.0, 3.0);
-		float2 dn = C13.yz / max(gl2, 1e-6);
-		float2 dg = float2(dn.x + dn.y, dn.y - dn.x) * 0.70711;
-		float sumS = exp(bS * dn.x) + exp(-bS * dn.x) + exp(bS * dn.y) + exp(-bS * dn.y)
-		           + 0.25 * (exp(bS * dg.x) + exp(-bS * dg.x) + exp(bS * dg.y) + exp(-bS * dg.y));
-		slopeC = float4(bS, 5.0 / sumS, dn);
-	}
-#endif
 	const float2 dirs[8] = { float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1),
 	                         float2(1, 1), float2(1, -1), float2(-1, 1), float2(-1, -1) };
 	[unroll] for (int k = 0; k < 8; k++)
@@ -583,7 +571,7 @@ PS_OUTPUT main(PS_INPUT i)
 			// (across a patch border neither side has the other's aux: both use plain heights, so the edge stays
 			// symmetric and conserves blood)
 #if GHMPB_ARMA_EDGES
-			float T = edgeArma(hi, hj, fi, jValid ? fj : fi, pinIe, pinJ, cfIe, cfJe, nIe, nJ, d, jValid, slopeC);
+			float T = edgeArma(hi, hj, fi, jValid ? fj : fi, viE, jValid ? vj : float2(0, 0), pinIe, pinJ, cfIe, cfJe, nIe, nJ, kIe, kJe, d, jValid);
 #else
 			float T = edgeT(hi, hj, fi, fj, viE, vj, d, w, jValid, pinIe, pinJ, cfIe, cfJe, nIe, nJ, inside ? wI : hi, wJ, kIe, kJe);
 #endif
@@ -660,10 +648,14 @@ PS_OUTPUT main(PS_INPUT i)
 	// ---------------- levelling of thick blood (world patches, surfaces that press the blood down)
 #if !GHMPB_SIMBODY
 	float aPressL = max(0.0, -C13.w);
-	if (aPressL > 100.0 && hi > LEV_H)
+	// (2.0.1) Fade out intra-patch long-range levelling on slopes and level thickness mounds (hi - hj) only:
+	// including downhill plane/bed slope in non-local 4/12/32-texel jumps that stop at patch borders pumped blood into
+	// 10+ mm walls along downhill patch seams (visible as a dark 90-deg cross on ramps). Border-crossing edgeArma/edgeT
+	// already carries all gravity & bed-topography downhill flow seamlessly across patches.
+	float levSlopeFade = 1.0 - smoothstep(0.03, 0.15, gl / max(aPressL, 1.0));
+	if (aPressL > 100.0 && hi > LEV_H && levSlopeFade > 0.005)
 	{
 		float L = fi.w;
-		float headI = fi.x * 10.0 + hi;
 		float availI = max(hi - C1.z, 0.0);
 		// slower for viscous / clotting blood (the regular edges carry the viscosity physics)
 		float lamB = (1.0 / 24.0) * clamp(0.07 / max(C1.x, 1e-3), 0.25, 1.0);
@@ -673,6 +665,7 @@ PS_OUTPUT main(PS_INPUT i)
 		// minute), the same reach in metres at any cell size (x (0.595 cm / texel)^2, at most 0.07 a step)
 		lamB = min(0.0041667 * (0.354 / (L * L)), 0.07);
 #endif
+		lamB *= levSlopeFade;
 		// (alternate steps level along the axes (4, 12, 32 texels) and along the diagonals (2, 6, 16 texels each way),
 		// so pools stay round; both texels of an exchange see the same parity)
 		float par = C14.x - 2.0 * floor(C14.x * 0.5);
@@ -700,8 +693,8 @@ PS_OUTPUT main(PS_INPUT i)
 						float cfJ = saturate(xj.x / hj);
 						float HJ = hj + max(sj.y, 0.0);
 						float cfm = max(cfI, cfJ);
-						// head difference in mm of blood: bed + blood + the plane's own slope over the distance
-						float dH = headI - (fj.x * 10.0 + hj) + 10.0 * dot(C13.yz, d2) * stq * L / aPressL;
+						// pure blood-thickness flattening (no slope/bed conveyor belt into patch borders)
+						float dH = hi - hj;
 						float lam = lamB * (1.0 - cfm) * (1.0 - cfm);
 						float T = clamp(lam * dH, -max(hj - C1.z, 0.0) / 60.0, availI / 60.0);
 						outSum += T;

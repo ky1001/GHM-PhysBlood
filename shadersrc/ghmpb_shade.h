@@ -473,6 +473,14 @@ GHMPB_Pre ghmpb_filmPre(float3 Ng, float3 Ns, float3 P, GHMPB_Film f, float dryT
 	// white dots over every smear (the Arma version has none: thin blood there is a smooth, tinted film)
 	float isl = 1.0;
 	float gather = 1.0;
+#elif !GHMPB_WORLD
+	// Bodies: gentle beading that stays translucent on skin instead of multiplying optical thickness into opaque black islands
+	float nd = 0.65 * ghmpb_vnoise(f.crackPos * 0.32 + 3.1) + 0.35 * ghmpb_vnoise(f.crackPos * 0.85 + 9.7);
+	float ndw = max(fwidth(nd), 0.05);
+	float thr = lerp(0.68, 0.05, coverF);
+	float isl = smoothstep(thr - ndw, thr + ndw, nd);
+	isl = cover >= 0.999 ? 1.0 : isl;
+	float gather = min(isl / max(coverF, 0.38), 2.4);
 #else
 	float nd = 0.65 * ghmpb_vnoise(f.crackPos * 0.32 + 3.1) + 0.35 * ghmpb_vnoise(f.crackPos * 0.85 + 9.7);
 	float ndw = max(fwidth(nd), 0.05);
@@ -978,9 +986,13 @@ float3 ghmpb_filmDiffuse(float3 fb, float3 E, GHMPB_Film f, GHMPB_Pre q, GHMPB_S
 	// darker pools of 1.26.9d the thin edges and spatter stay a brighter red than the near-black middle of a pool)
 	hOpt *= lerp(1.3, 1.0, smoothstep(0.03, 0.2, hOpt));
 #endif
-	// clotting blood loses its oxygen: crimson -> maroon; the patch / body oxygenation sets the start
-	// (frozen and cooking blood go darker too)
+	// clotting blood loses its oxygen: crimson -> maroon; live/body blood keeps richer arterial crimson longer instead of
+	// plunging to pitch-black maroon on NPCs
+#if !GHMPB_WORLD
+	float oxy = saturate(f.oxy) * (1.0 - 0.55 * cf) * (1.0 - 0.5 * ghmpb_frostAt(w3)) * (1.0 - 0.7 * ghmpb_boilAt(w3));
+#else
 	float oxy = saturate(f.oxy) * (1.0 - 0.85 * cf) * (1.0 - 0.5 * ghmpb_frostAt(w3)) * (1.0 - 0.7 * ghmpb_boilAt(w3));
+#endif
 	// drying drops and smears pile their solids up at the rim (coffee-ring effect): darker edges
 	float dryness = saturate(s / max(s + h, 1e-3));
 	// (1.25.0: darker - a dried stain's rim holds most of its solids)
@@ -1074,7 +1086,11 @@ float3 ghmpb_filmDiffuse(float3 fb, float3 E, GHMPB_Film f, GHMPB_Pre q, GHMPB_S
 	// tacky film)
 	float wv2 = max(ghmpb_poolLookAt(max(SC1.y, -lateX)), 0.1);
 	float wetI = smoothstep(0.004, 0.04, hOpt * wv2) * saturate(0.4 + 0.6 * wv2);
+#if !GHMPB_WORLD
+	R2 = lerp(R2, 0.96 * 0.68 * R2 / (1.0 - 0.32 * R2), wetI);
+#else
 	R2 = lerp(R2, 0.94 * 0.52 * R2 / (1.0 - 0.48 * R2), wetI);
+#endif
 	// a continuous dried crust has a surface of its own (n ~ 1.5) that traps some of the light scattered inside it: dried
 	// blood that kept its surface is darker and richer than blood soaked into a porous surface (1.20.0)
 	R2 = lerp(R2, 0.96 * 0.6 * R2 / (1.0 - 0.4 * R2), (1.0 - wetI) * smoothstep(0.02, 0.2, sL) * (1.0 - soakF) * (1.0 - fabric));
