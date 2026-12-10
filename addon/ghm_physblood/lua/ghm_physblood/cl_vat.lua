@@ -216,6 +216,8 @@ function V.PreviewColour(bt)
 end
 
 local mats = {}
+local matColorVec = Vector()
+local matColorState = {}
 local zeroVec = Vector(0, 0, 0)
 -- (1.26.10c) a material per blood type and thickness: a fine drop is lighter than a thick stream, as in the drop shader
 V.CHORDS = { 0.5, 1.2, 2.5, 5.0 }
@@ -249,17 +251,34 @@ local function Mat(bt, chord)
 			m:SetUndefined("$envmap")
 		end)
 		mats[key] = m
+		matColorState[key] = nil
 	end
-	local want = Vector(V.Colour(bt, V.CHORDS[cls]))
+	local f = FrameNumber()
+	local cs = matColorState[key]
+	if cs and cs.f == f then return m end
+	local wr, wg, wb = V.Colour(bt, V.CHORDS[cls])
 	-- (1.26.10c) the game takes $color2 as a gamma-space colour (it turns it into linear with a power of 2.2 before it
 	-- multiplies the texture): the linear colour of the blood goes in gamma-encoded. (Test 13: passed in linear, the 3D drops
 	-- came out ~20x darker than the same drops drawn by the drop shader - near black whatever their blood.) Lite keeps the
 	-- 1.26.6 values as they were
 	if V.COLOR2_GAMMA and U.ShaderColours and U.ShaderColours() then
-		want:SetUnpacked(math.max(want.x, 0) ^ (1 / 2.2), math.max(want.y, 0) ^ (1 / 2.2), math.max(want.z, 0) ^ (1 / 2.2))
+		wr = math.max(wr, 0) ^ (1 / 2.2)
+		wg = math.max(wg, 0) ^ (1 / 2.2)
+		wb = math.max(wb, 0) ^ (1 / 2.2)
 	end
-	local cur = m:GetVector("$color2")
-	if not cur or math.abs(cur.x - want.x) + math.abs(cur.y - want.y) + math.abs(cur.z - want.z) > 0.004 then m:SetVector("$color2", want) end
+	if not cs then
+		cs = { f = f, r = wr, g = wg, b = wb }
+		matColorState[key] = cs
+		matColorVec:SetUnpacked(wr, wg, wb)
+		m:SetVector("$color2", matColorVec)
+	else
+		cs.f = f
+		if math.abs(cs.r - wr) + math.abs(cs.g - wg) + math.abs(cs.b - wb) > 0.004 then
+			cs.r, cs.g, cs.b = wr, wg, wb
+			matColorVec:SetUnpacked(wr, wg, wb)
+			m:SetVector("$color2", matColorVec)
+		end
+	end
 	return m
 end
 V.Mat = Mat
@@ -275,33 +294,43 @@ local function Tangents(nx, ny, nz)
 	return tx, ty, tz, ny * tz - nz * ty, nz * tx - nx * tz, nx * ty - ny * tx
 end
 V.Tangents = Tangents
+local tanBuf, binBuf = {}, {}
+local function PrecomputeTangents(q, nv)
+	for v = 0, nv - 1 do
+		local o = v * 3
+		local tx, ty, tz, bx, by, bz = Tangents(q[o + 1], q[o + 2], q[o + 3])
+		tanBuf[o + 1], tanBuf[o + 2], tanBuf[o + 3] = tx, ty, tz
+		binBuf[o + 1], binBuf[o + 2], binBuf[o + 3] = bx, by, bz
+	end
+end
+local function EmitFrameVerts(p, q, idx, nt)
+	local mPos, mNrm, mTC, mAdv = mesh.Position, mesh.Normal, mesh.TexCoord, mesh.AdvanceVertex
+	local mTS, mTT, mUD = mesh.TangentS, mesh.TangentT, mesh.UserData
+	for j = 1, nt * 3 do
+		local v = idx[j] * 3
+		local px, py, pz = p[v + 1], p[v + 2], p[v + 3]
+		local nx, ny, nz = q[v + 1], q[v + 2], q[v + 3]
+		local tx, ty, tz = tanBuf[v + 1], tanBuf[v + 2], tanBuf[v + 3]
+		local bx, by, bz = binBuf[v + 1], binBuf[v + 2], binBuf[v + 3]
+		vp:SetUnpacked(px, py, pz)
+		vn:SetUnpacked(nx, ny, nz)
+		vt:SetUnpacked(tx, ty, tz)
+		vb:SetUnpacked(bx, by, bz)
+		mPos(vp) mNrm(vn) mTC(0, px * 0.18 + py * 0.11, pz * 0.18 - py * 0.11)
+		if mTS then mTS(vt) mTT(vb) end
+		if mUD then mUD(tx, ty, tz, 1) end
+		mAdv()
+	end
+end
 local function BuildFrame(h, fr)
 	local m = Mesh(Mat(0))
 	if fr.t == 0 then return m end
 	local p, q, idx = V.DecodeFrame(h, fr)
+	PrecomputeTangents(q, fr.n)
 	if not useTables then
 		local ok = pcall(mesh.Begin, m, MATERIAL_TRIANGLES, fr.t)
 		if ok then
-			local okb, err = pcall(function()
-				local mPos, mNrm, mTC, mAdv = mesh.Position, mesh.Normal, mesh.TexCoord, mesh.AdvanceVertex
-				local mTS, mTT, mUD = mesh.TangentS, mesh.TangentT, mesh.UserData
-				for j = 1, fr.t * 3 do
-					local v = idx[j] * 3
-					local px, py, pz = p[v + 1], p[v + 2], p[v + 3]
-					local nx, ny, nz = q[v + 1], q[v + 2], q[v + 3]
-					local tx, ty, tz, bx, by, bz = Tangents(nx, ny, nz)
-					local uu = (px * 0.18 + py * 0.11)
-					local vv = (pz * 0.18 - py * 0.11)
-					vp:SetUnpacked(px, py, pz)
-					vn:SetUnpacked(nx, ny, nz)
-					vt:SetUnpacked(tx, ty, tz)
-					vb:SetUnpacked(bx, by, bz)
-					mPos(vp) mNrm(vn) mTC(0, uu, vv)
-					if mTS then mTS(vt) mTT(vb) end
-					if mUD then mUD(tx, ty, tz, 1) end
-					mAdv()
-				end
-			end)
+			local okb, err = pcall(EmitFrameVerts, p, q, idx, fr.t)
 			mesh.End()
 			if not okb then error(err, 0) end
 			return m
@@ -313,7 +342,8 @@ local function BuildFrame(h, fr)
 		local v = idx[j] * 3
 		local px, py, pz = p[v + 1], p[v + 2], p[v + 3]
 		local nx, ny, nz = q[v + 1], q[v + 2], q[v + 3]
-		local tx, ty, tz, bx, by, bz = Tangents(nx, ny, nz)
+		local tx, ty, tz = tanBuf[v + 1], tanBuf[v + 2], tanBuf[v + 3]
+		local bx, by, bz = binBuf[v + 1], binBuf[v + 2], binBuf[v + 3]
 		verts[j] = { pos = Vector(px, py, pz), normal = Vector(nx, ny, nz), u = px * 0.18 + py * 0.11, v = pz * 0.18 - py * 0.11,
 			tangent = Vector(tx, ty, tz), binormal = Vector(bx, by, bz), userdata = { tx, ty, tz, 1 } }
 	end
@@ -361,12 +391,16 @@ local function Order()
 	return order
 end
 
-function V.Step(budget)
+V.warmIdx = V.warmIdx or 1
+function V.Step(budget, maxFrames)
 	if not V.On() then return false end
 	local t0 = SysTime()
 	budget = budget or 0.003
-	for _, name in ipairs(Order()) do
-		local e = V.Load(name)
+	local ord = Order()
+	local builtNow = 0
+	for oi = V.warmIdx or 1, #ord do
+		V.warmIdx = oi
+		local e = V.Load(ord[oi])
 		if e.state == "building" then
 			while e.built < #e.frames do
 				local i = e.built + 1
@@ -374,8 +408,9 @@ function V.Step(budget)
 				if not ok then e.state = "failed" e.err = tostring(m) V.stats.loadErrors = V.stats.loadErrors + 1 break end
 				e.meshes[i] = m
 				e.built = i
+				builtNow = builtNow + 1
 				V.stats.framesBuilt = V.stats.framesBuilt + 1
-				if SysTime() - t0 > budget then return true end
+				if (maxFrames and builtNow >= maxFrames) or (SysTime() - t0 > budget) then return true end
 			end
 			if e.state == "building" then
 				e.state = "ready"
@@ -384,6 +419,7 @@ function V.Step(budget)
 		end
 		if SysTime() - t0 > budget then return true end
 	end
+	V.warmIdx = #ord + 1
 	return false
 end
 
@@ -398,6 +434,8 @@ function V.Free()
 	end
 	V.effects = {}
 	V.inst = {}
+	V.warmIdx = 1
+	V.warmDone = false
 end
 
 local keyLight = { { type = MATERIAL_LIGHT_DIRECTIONAL or 2, color = Vector(0, 0, 0), dir = Vector(0, 0, -1) } }
@@ -533,11 +571,23 @@ local dropNames = { "drop01", "drop02", "drop03", "drop04" }
 -- batch the blood shader draws (a 3D mesh further off is a few pixels anyway). 1.26.7 drew 320 every frame, spread over
 -- all the drops near or far, and left the rest out.
 V.DROP3D_DIST = 800
+local dropBuckets = {}
+local dropBucketCounts = {}
+local activeBuckets = {}
+local dropE = { nil, nil, nil, nil }
+for b = 1, 32 do
+	dropBuckets[b] = {}
+	dropBucketCounts[b] = 0
+end
+
 -- (1.26.8, second pass) fewer and nearer still with less detail: up to 220 on Ultra, about 80 on Medium, 12 in a big fight
 -- (a draw each: ghmpb_prof with the shaders, 1-1.4 ms a frame for the drops), within 4 to 8 m
 function V.Drops3DBudget()
 	local d = Detail()
-	return math.max(12, math.floor(MAX_3D_DROPS * d * d))
+	local base = math.max(12, math.floor(MAX_3D_DROPS * d * d))
+	local gcap = (G.Gov and G.Gov.VatDropCap) and G.Gov.VatDropCap(base) or nil
+	if isnumber(gcap) then return math.max(0, math.min(base, math.floor(gcap))) end
+	return base
 end
 function V.Drops3DDist() return V.DROP3D_DIST * (0.5 + 0.5 * Detail()) end
 
@@ -547,92 +597,113 @@ end
 
 function V.DrawDrops3D(n, BX, BY, BZ, BVX, BVY, BVZ, BR, BS, BT, BO, trailK, idx3)
 	if not V.DropsReady() then return false end
+	local limit = idx3 and n or min(n, V.Drops3DBudget())
+	if limit <= 0 then V.stats.drops3d = 0 return true end
 	local now = CurTime()
 	local MM = G.MM_TO_UNITS
 	local sizeMul = cvSize:GetFloat()
 	local eye = EyePos()
 	local fwd = EyeAngles():Forward()
 	local dripE = V.effects["drip01"]
-	local dropE = { V.effects["drop01"], V.effects["drop02"], V.effects["drop03"], V.effects["drop04"] }
-	local limit = idx3 and n or min(n, MAX_3D_DROPS)
+	dropE[1], dropE[2], dropE[3], dropE[4] = V.effects["drop01"], V.effects["drop02"], V.effects["drop03"], V.effects["drop04"]
 	local stride = n > limit and (n / limit) or 1
+	local nActive = 0
+	local idx = 1
+	for c = 1, limit do
+		local k
+		if idx3 then k = idx3[c] else k = floor(idx) idx = idx + stride end
+		local bt = BT[k] or 0
+		if bt < 0 or bt > 7 then bt = 0 end
+		local cls = ChordClass(2 * (BR[k] or 0.6))
+		local bid = bt * 4 + cls
+		local cnt = dropBucketCounts[bid]
+		if cnt == 0 then
+			nActive = nActive + 1
+			activeBuckets[nActive] = bid
+		end
+		cnt = cnt + 1
+		dropBucketCounts[bid] = cnt
+		dropBuckets[bid][cnt] = k
+	end
 	render.SuppressEngineLighting(true)
 	ApplyLight("vat_drops", G.Light and G.Light.ViewProbePos and G.Light.ViewProbePos(eye, fwd, 90) or (eye + fwd * 90))
-	local lastKey = -1
 	local drawn = 0
 	local ok, err = pcall(function()
-		local idx = 1
-		for c = 1, limit do
-			local k
-			if idx3 then k = idx3[c] else k = floor(idx) idx = idx + stride end
-			local x, y, z = BX[k], BY[k], BZ[k]
-			local vx, vy, vz = BVX[k], BVY[k], BVZ[k]
-			local rmm = BR[k] or 0.6
-			local st = BS[k] or 1
-			local bt = BT[k] or 0
-			-- (1.26.10c) its own colour: its blood type, and as light or dark as a drop that size (the chord through it)
-			local key = bt * 10 + ChordClass(2 * rmm)
-			if key ~= lastKey then
-				render.SetMaterial(Mat(bt, 2 * rmm))
-				lastKey = key
-			end
-			dropPos:SetUnpacked(x, y, z)
-			local ru = max(rmm * MM, 0.045) * sizeMul
-			local isHang = (vx == 0 and vy == 0 and vz == -1)
-			if isHang and dripE and dripE.state == "ready" then
-				local nf = #dripE.frames
-				local f = math.Clamp(floor(((st - 1.0) / 0.85) * (nf - 1)) + 1, 1, nf)
-				local m = dripE.meshes[f]
-				if m then
-					dropAng:SetUnpacked(0, (k * 53) % 360, 0)
-					M:Identity()
-					M:SetTranslation(dropPos)
-					M:SetAngles(dropAng)
-					local sr = ru * 1.35
-					scaleV:SetUnpacked(sr, sr, sr * max(st * 0.85, 1.0))
-					M:Scale(scaleV)
-					cam.PushModelMatrix(M)
-					m:Draw()
-					cam.PopModelMatrix()
-					drawn = drawn + 1
-				end
-			else
-				local sp = math.sqrt(vx * vx + vy * vy + vz * vz)
-				local kindIdx
-				if st > 1.55 or sp > 260 then kindIdx = 4
-				elseif sp > 160 then kindIdx = 3
-				elseif rmm > 1.3 then kindIdx = 2
-				else kindIdx = 1 end
-				local e = dropE[kindIdx] or dropE[1]
-				if e and e.state == "ready" then
-					local nf = #e.frames
-					local f = (floor(now * e.fps * 1.45 + k * 3.7) % nf) + 1
-					local m = e.meshes[f]
+		for bi = 1, nActive do
+			local bid = activeBuckets[bi]
+			local cnt = dropBucketCounts[bid]
+			dropBucketCounts[bid] = 0
+			local bucket = dropBuckets[bid]
+			local cls = ((bid - 1) % 4) + 1
+			local bt = floor((bid - 1) / 4)
+			render.SetMaterial(Mat(bt, V.CHORDS[cls]))
+			for j = 1, cnt do
+				local k = bucket[j]
+				local x, y, z = BX[k], BY[k], BZ[k]
+				local vx, vy, vz = BVX[k], BVY[k], BVZ[k]
+				local rmm = BR[k] or 0.6
+				local st = BS[k] or 1
+				dropPos:SetUnpacked(x, y, z)
+				local ru = max(rmm * MM, 0.045) * sizeMul
+				local isHang = (vx == 0 and vy == 0 and vz == -1)
+				if isHang and dripE and dripE.state == "ready" then
+					local nf = #dripE.frames
+					local f = math.Clamp(floor(((st - 1.0) / 0.85) * (nf - 1)) + 1, 1, nf)
+					local m = dripE.meshes[f]
 					if m then
-						if sp > 1e-2 then
-							dropVel:SetUnpacked(vx, vy, vz)
-							dropAng = dropVel:Angle()
-							dropAng.r = (k * 67 + now * 90) % 360
-						else
-							dropAng:SetUnpacked(0, (k * 67) % 360, 0)
-						end
-						local trail = min(sp * trailK / max(ru, 0.04), 3.8)
-						local sx = ru * math.Clamp(st + trail * 0.65, 1.0, 5.5)
-						local sr = ru * 1.18
+						dropAng:SetUnpacked(0, (k * 53) % 360, 0)
 						M:Identity()
 						M:SetTranslation(dropPos)
 						M:SetAngles(dropAng)
-						scaleV:SetUnpacked(sx, sr, sr)
+						local sr = ru * 1.35
+						scaleV:SetUnpacked(sr, sr, sr * max(st * 0.85, 1.0))
 						M:Scale(scaleV)
 						cam.PushModelMatrix(M)
 						m:Draw()
 						cam.PopModelMatrix()
 						drawn = drawn + 1
 					end
+				else
+					local sp = math.sqrt(vx * vx + vy * vy + vz * vz)
+					local kindIdx
+					if st > 1.55 or sp > 260 then kindIdx = 4
+					elseif sp > 160 then kindIdx = 3
+					elseif rmm > 1.3 then kindIdx = 2
+					else kindIdx = 1 end
+					local e = dropE[kindIdx] or dropE[1]
+					if e and e.state == "ready" then
+						local nf = #e.frames
+						local f = (floor(now * e.fps * 1.45 + k * 3.7) % nf) + 1
+						local m = e.meshes[f]
+						if m then
+							if sp > 1e-2 then
+								dropVel:SetUnpacked(vx, vy, vz)
+								dropAng = dropVel:Angle()
+								dropAng.r = (k * 67 + now * 90) % 360
+							else
+								dropAng:SetUnpacked(0, (k * 67) % 360, 0)
+							end
+							local trail = min(sp * trailK / max(ru, 0.04), 3.8)
+							local sx = ru * math.Clamp(st + trail * 0.65, 1.0, 5.5)
+							local sr = ru * 1.18
+							M:Identity()
+							M:SetTranslation(dropPos)
+							M:SetAngles(dropAng)
+							scaleV:SetUnpacked(sx, sr, sr)
+							M:Scale(scaleV)
+							cam.PushModelMatrix(M)
+							m:Draw()
+							cam.PopModelMatrix()
+							drawn = drawn + 1
+						end
+					end
 				end
 			end
 		end
 	end)
+	if not ok then
+		for bi = 1, nActive do dropBucketCounts[activeBuckets[bi]] = 0 end
+	end
 	render.SetLocalModelLights()
 	render.SuppressEngineLighting(false)
 	V.stats.drops3d = drawn
@@ -698,14 +769,24 @@ hook.Add("Think", "ghmpb_vat", function()
 		if next(V.effects) ~= nil and not cvOn:GetBool() then V.Free() end
 		return
 	end
-	if CurTime() < 1.0 then return end
+	if CurTime() < 1.5 then return end
 	if not V.warmDone then
-		local more = V.Step(0.004)
+		-- Pause background VAT IMesh warmup completely during combat or frame-time dips;
+		-- build at most 1 frame every 65-85 ms while idle so idle FPS matches baseline
+		if FrameTime() > 0.020 then return end
+		if G.Gov and (G.Gov.p or 0) > 0.20 then return end
+		if G.Battle and (G.Battle.level or 0) > 0.15 then return end
+		local now = RealTime()
+		if now < (V.nextWarmT or 0) then return end
+		local heavy = (V.warmIdx or 1) > 8
+		V.nextWarmT = now + (heavy and 0.085 or 0.065)
+		local more = V.Step(0.0008, 1)
 		if not more then V.warmDone = true end
 	end
 end)
 cvars.AddChangeCallback("ghmpb_vat", function(_, _, new)
 	if tonumber(new) == 0 then V.Free() end
+	V.warmIdx = 1
 	V.warmDone = false
 end, "ghmpb_vat")
 

@@ -9,8 +9,8 @@ Everything here is built from the public source code:
   __REPO_URL__
 
 WHAT IS IN THIS ZIP
-  garrysmod\shaders\fxc\ghmpbc02_*.vcs
-      34 compiled GPU shaders (DirectX 9, Shader Model 3: _ps30/_vs30).
+  garrysmod\shaders\fxc\ghmpbc03_*.vcs
+      39 compiled GPU shaders (DirectX 9, Shader Model 3: _ps30/_vs30).
       Garry's Mod loads them through its screenspace_general material. They run on the graphics card
       only and cannot touch files, the network or the system. Source: shadersrc\ in the repository.
   garrysmod\lua\bin\gmcl_ghmpb_native_v6_win32.dll and _win64.dll

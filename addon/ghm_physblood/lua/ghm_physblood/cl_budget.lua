@@ -6,14 +6,14 @@ local MB = 1 / (1024 * 1024)
 B.RESERVE = 24
 B.SMALL_PER_BODY = 2
 B.BODY_BYTES = 80
-B.PATCH_BYTES = 72
-B.AFT_BYTES = 4
+B.PATCH_BYTES = 96
+B.AFT_BYTES = 8
 
 function B.BodySizes(q)
 	q = q or G.cv.quality:GetInt()
-	if q <= 1 then return 256, 128 elseif q == 2 then return 320, 192 elseif q == 3 then return 384, 256 end
-	if G.cv.ultra512 and G.cv.ultra512:GetBool() then return 640, 448 end
-	return 512, 320
+	-- (2.1.0) match documented spec (sh_config.lua / cl_menu.lua): 512/256 on Ultra (~20 MB per 512^2 slot, ~30 MB/body)
+	if q <= 1 then return 256, 128 elseif q == 2 then return 320, 160 elseif q == 3 then return 384, 192 end
+	return 512, 256
 end
 
 function B.PatchRes(q)
@@ -59,8 +59,9 @@ end
 local cache, cacheT, cacheKey = nil, 0, nil
 function B.Caps()
 	local now = RealTime()
-	local key = G.cv.vram:GetInt() .. G.cv.quality:GetInt() .. G.cv.aftres:GetInt() .. G.cv.maxents:GetInt() .. "|"
-		.. G.cv.maxpatches:GetInt() .. "|" .. G.cv.aftmax:GetInt() .. "|" .. G.cv.aftbodies:GetInt() .. (G.cv.aftermath:GetBool() and "a" or "")
+	local key = G.cv.vram:GetInt() .. "|" .. G.cv.quality:GetInt() .. "|" .. G.cv.aftres:GetInt() .. "|" .. G.cv.maxents:GetInt() .. "|"
+		.. G.cv.maxpatches:GetInt() .. "|" .. G.cv.aftmax:GetInt() .. "|" .. G.cv.aftbodies:GetInt()
+		.. (G.cv.aftermath:GetBool() and "a" or "") .. (G.cv.ultra512 and G.cv.ultra512:GetBool() and "u" or "")
 	if cache and cacheKey == key and now - cacheT < 1 then return cache end
 	local req = Requested()
 	local cost = B.Costs()
@@ -94,7 +95,7 @@ function B.Count(kind, size) B.made[kind][size] = made(kind, size) + 1 end
 function B.MayCreateBody(size)
 	local caps = B.Caps()
 	local big = B.BodySizes()
-	local limit = (caps.ents + 2) * (size == big and 1 or 3)
+	local limit = (caps.ents + 2) * (size == big and 2 or 3)
 	return made("body", size) < limit
 end
 

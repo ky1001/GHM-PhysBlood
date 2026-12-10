@@ -247,12 +247,23 @@ end
 
 local UP = Vector(0, 0, 1)
 local list = {}
+local function IsRefractionRT(rt)
+	if not rt or not rt.GetName then return false end
+	local n = string.lower(rt:GetName() or "")
+	return string.find(n, "refraction", 1, true) ~= nil or string.find(n, "water", 1, true) ~= nil
+end
+
 function W.Draw()
 	local n = #W.clouds
 	if n == 0 then return end
+	local rt = render.GetRenderTarget()
+	if rt == nil then
+		if U.IsSecondaryPass and U.IsSecondaryPass() then return end
+	elseif not IsRefractionRT(rt) then
+		return
+	end
 	local eye = EyePos()
 	local eyeWet = W.InWater(eye)
-	local rt = render.GetRenderTarget()
 	if (rt == nil and not eyeWet) or (rt ~= nil and eyeWet) then return end
 	local m = Mats()
 	local now = CurTime()

@@ -650,6 +650,7 @@ local function Jagged(a, b, seed, out)
 end
 local pts = {}
 hook.Add("PostDrawTranslucentRenderables", "ghmpb_elements", function(depth, sky, sky3d)
+	if G.U and G.U.IsSecondaryPass and G.U.IsSecondaryPass() then return end
 	if not G.ScenePass(depth, sky, sky3d) then return end
 	if #EL.arcs == 0 and #EL.sprites == 0 then return end
 	local rt = RealTime()

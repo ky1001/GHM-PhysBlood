@@ -13,32 +13,60 @@ PR.wrapped = PR.wrapped or setmetatable({}, { __mode = "k" })
 local wrapped = PR.wrapped
 
 local last = {}
-local function Key(ent, dmg)
-	if dmg == nil then return nil end
-	local ok, k = pcall(function()
-		local p = dmg:GetDamagePosition()
-		return { ent, dmg, dmg:GetDamageType(), p.x, p.y, p.z, dmg:GetAttacker(), engine.TickCount() }
-	end)
-	return ok and k or nil
-end
-local function Same(a, b)
-	if not a or not b then return false end
-	for i = 1, 8 do if a[i] ~= b[i] then return false end end
-	return true
-end
-local function RunOnce(event, ent, dmg, ...)
+local lastSeen = {}
+local function RunOnceFor(event, hookKey, ent, dmg, ...)
 	local f = PR.fn[event]
 	if not f then return end
-	local k = Key(ent, dmg)
-	if k and Same(last[event], k) then return end
-	last[event] = k
+	if dmg ~= nil and isfunction(dmg.GetDamageType) then
+		local dt = dmg:GetDamageType()
+		local p = dmg:GetDamagePosition()
+		local fv = dmg:GetDamageForce()
+		local att = dmg:GetAttacker()
+		local tick = engine.TickCount()
+		local amt = dmg:GetDamage()
+		local px, py, pz = p and p.x or 0, p and p.y or 0, p and p.z or 0
+		local fx, fy, fz = fv and fv.x or 0, fv and fv.y or 0, fv and fv.z or 0
+		local prev = last[event]
+		local same = prev ~= nil
+			and prev[1] == ent and prev[2] == dmg and prev[3] == dt
+			and prev[4] == px and prev[5] == py and prev[6] == pz
+			and prev[7] == fx and prev[8] == fy and prev[9] == fz
+			and prev[10] == att and prev[11] == tick
+			and (hookKey ~= nil or prev[12] == amt)
+		if same then
+			if hookKey == nil then return end
+			local seen = lastSeen[event]
+			if seen and not seen[hookKey] then
+				seen[hookKey] = true
+				return
+			end
+		end
+		if not prev then
+			prev = {}
+			last[event] = prev
+		end
+		prev[1], prev[2], prev[3] = ent, dmg, dt
+		prev[4], prev[5], prev[6] = px, py, pz
+		prev[7], prev[8], prev[9] = fx, fy, fz
+		prev[10], prev[11], prev[12] = att, tick, amt
+		if hookKey ~= nil then
+			local seen = lastSeen[event]
+			if not seen then seen = {} lastSeen[event] = seen else table.Empty(seen) end
+			seen[hookKey] = true
+		else
+			lastSeen[event] = nil
+		end
+	end
 	local ok, err = pcall(f, ent, dmg, ...)
 	if not ok then ErrorNoHalt("[GHMPB] " .. event .. ": " .. tostring(err) .. "\n") end
+end
+local function RunOnce(event, ent, dmg, ...)
+	return RunOnceFor(event, nil, ent, dmg, ...)
 end
 PR.RunOnce = RunOnce
 local ours = {}
 local function Ours(event)
-	ours[event] = ours[event] or function(...) RunOnce(event, ...) end
+	ours[event] = ours[event] or function(...) RunOnceFor(event, PR.events[event] or "ghmpb_hit", ...) end
 	return ours[event]
 end
 
@@ -65,9 +93,9 @@ local function Wrap()
 			if not t or t[id] ~= Ours(event) then hook.Add(event, id, Ours(event)) t = hook.GetTable()[event] end
 			for k, f in pairs(t) do
 				if k ~= id and isfunction(f) and not wrapped[f] then
-					local own, byName = f, isstring(k)
+					local own, byName, hk = f, isstring(k), k
 					local w = function(...)
-						if byName then RunOnce(event, ...) else RunOnce(event, select(2, ...)) end
+						if byName then RunOnceFor(event, hk, ...) else RunOnceFor(event, hk, select(2, ...)) end
 						return own(...)
 					end
 					wrapped[w] = own
@@ -113,6 +141,7 @@ hook.Add("Ragdoll_Create", "ghmpb_zcity", function(ply, rag)
 	local bc = ply:GetNW2Int("ghmpb_blood", -2)
 	if bc ~= -2 then rag:SetNW2Int("ghmpb_blood", bc) end
 	rag.ghmpbHandled = true
+	if G.TrackRag then G.TrackRag(rag) end
 	if G.Hist then G.Hist.OnCorpse(ply, rag) end
 end)
 

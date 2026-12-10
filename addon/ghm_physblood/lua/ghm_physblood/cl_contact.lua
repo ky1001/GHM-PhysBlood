@@ -5,16 +5,18 @@ local U = G.U
 
 C.stats = C.stats or { splashes = 0, splashDrops = 0, splashML = 0 }
 
+local floor = math.floor
 local grid, gridT = {}, -1
-local function GridKey(x, y, P) return math.floor(x / P) .. ":" .. math.floor(y / P) end
+local function GridKey(x, y, P) return (floor(x / P) + 32768) * 65536 + (floor(y / P) + 32768) end
 function C.Grid(now)
 	now = now or CurTime()
 	if now - gridT < 1 and gridT >= 0 then return grid end
 	gridT = now
 	grid = {}
+	if G.HasAnyBlood and not G.HasAnyBlood() then return grid end
 	local S = G.Surfaces
+	if not S or (next(S.patches) == nil and next(S.after) == nil) then return grid end
 	local P = S.PATCH_UNITS
-	local dry = G.DryTime()
 	for _, p in pairs(S.patches) do
 		if p.hasBlood then grid[GridKey(p.center.x, p.center.y, P)] = true end
 	end
@@ -25,12 +27,14 @@ function C.Grid(now)
 end
 
 function C.NearBlood(pos, r)
+	if next(grid) == nil then return false end
 	local P = G.Surfaces.PATCH_UNITS
-	local cx, cy = math.floor(pos.x / P), math.floor(pos.y / P)
+	local cx, cy = floor(pos.x / P), floor(pos.y / P)
 	r = r or 1
 	for dx = -r, r do
+		local row = (cx + dx + 32768) * 65536 + 32768
 		for dy = -r, r do
-			if grid[(cx + dx) .. ":" .. (cy + dy)] then return true end
+			if grid[row + cy + dy] then return true end
 		end
 	end
 	return false

@@ -32,10 +32,37 @@ local winT0 = 0
 local frameTimes = {}
 
 local lastFrame = -1
+local function ClearTable(t)
+	for k in pairs(t) do t[k] = nil end
+end
 function P.EndFrame()
+	if G.U and G.U.IsSecondaryPass and G.U.IsSecondaryPass() then return end
 	local f = FrameNumber()
 	if f == lastFrame then return end
 	lastFrame = f
+	local fullProf = P.active or (G.cv and G.cv.debug and G.cv.debug:GetInt() > 0)
+	if not fullProf then
+		local adapt = G.cv and G.cv.perfadapt and G.cv.perfadapt:GetBool()
+		local activeBlood = (G.HasAnyBlood and G.HasAnyBlood()) or (G.Gov and (G.Gov.p or 0) > 0)
+		if adapt and activeBlood then
+			local ft = math.min(RealFrameTime() * 1000, 250)
+			P.frame.avg = P.frame.avg * 0.93 + ft * 0.07
+			local total = 0
+			for name, ms in pairs(P.cur) do
+				if string.sub(name, 1, 1) ~= "." then total = total + ms end
+				P.cur[name] = nil
+			end
+			P.avg["=total"] = (P.avg["=total"] or total) * 0.95 + total * 0.05
+			for name, n in pairs(P.cnt) do
+				P.cavg[name] = (P.cavg[name] or n) * 0.95 + n * 0.05
+				P.cnt[name] = nil
+			end
+		else
+			if next(P.cur) ~= nil then ClearTable(P.cur) end
+			if next(P.cnt) ~= nil then ClearTable(P.cnt) end
+		end
+		return
+	end
 	-- (1.26.8) the Lua memory made a frame (what the garbage collector has to clear: its work falls on whatever code is
 	-- running when it steps in)
 	local kb = collectgarbage("count")
@@ -64,7 +91,8 @@ function P.EndFrame()
 	P.frame.avg = P.frame.avg * 0.93 + ft * 0.07
 	frameTimes[#frameTimes + 1] = ft
 	P.frames = (P.frames or 0) + 1
-	P.cur, P.cnt = {}, {}
+	ClearTable(P.cur)
+	ClearTable(P.cnt)
 	local now = RealTime()
 	if now - winT0 >= WINDOW then
 		local n = math.max(#frameTimes, 1)
@@ -110,23 +138,38 @@ function P.Report()
 	return lines
 end
 
-concommand.Add("ghmpb_prof", function()
+concommand.Add("ghmpb_prof", function(_, _, args)
+	if args and (args[1] == "0" or args[1] == "off") then
+		P.active = false
+		if not (G.cv and G.cv.debug and G.cv.debug:GetInt() > 0) then P.Uninstrument() end
+		print("[GHM PhysBlood] profiler disabled (zero-overhead mode)")
+		return
+	end
+	local wasActive = P.active
+	P.active = true
+	P.Instrument()
+	if not wasActive then
+		print("[GHM PhysBlood] profiler armed (run ghmpb_prof again in 2s for full breakdown; 'ghmpb_prof off' to disable)")
+	end
 	for _, l in ipairs(P.Report()) do print(l) end
-end, nil, "GHM PhysBlood: where the blood's share of the frame goes (last 2 seconds)")
+end, nil, "GHM PhysBlood: where the blood's share of the frame goes (last 2 seconds; pass 'off' to disable)")
 
+P.orig = P.orig or {}
 function P.Instrument()
 	if P.instrumented then return end
 	P.instrumented = true
 	local function wrap(tbl, key, name)
 		local f = tbl and tbl[key]
 		if type(f) ~= "function" then return end
-		tbl[key] = function(...)
+		local wrapped = function(...)
 			local t = SysTime()
 			local a, b, c, d = f(...)
 			P.cur[name] = (P.cur[name] or 0) + (SysTime() - t) * 1000
 			P.cnt[name] = (P.cnt[name] or 0) + 1
 			return a, b, c, d
 		end
+		P.orig[#P.orig + 1] = { tbl, key, f, wrapped }
+		tbl[key] = wrapped
 	end
 	wrap(G.Entities, "Impact", ".body impacts")
 	wrap(G.Surfaces, "Impact", ".world impacts")
@@ -137,3 +180,21 @@ function P.Instrument()
 	wrap(G.Native, "Step", ".native step")
 	wrap(G.Smear, "RequestProbe", ".probes")
 end
+
+function P.Uninstrument()
+	if not P.instrumented then return end
+	for i = #P.orig, 1, -1 do
+		local e = P.orig[i]
+		if e[1] and e[1][e[2]] == e[4] then e[1][e[2]] = e[3] end
+	end
+	P.orig = {}
+	P.instrumented = false
+end
+
+cvars.AddChangeCallback("ghmpb_debug", function(_, _, new)
+	if (tonumber(new) or 0) > 0 then
+		P.Instrument()
+	elseif not P.active then
+		P.Uninstrument()
+	end
+end, "ghmpb_prof")

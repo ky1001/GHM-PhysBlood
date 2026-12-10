@@ -67,8 +67,19 @@ function E.ModelInfo(ent)
 	E.modelInfo[mdl] = mi
 	local mats = ent:GetMaterials() or {}
 	local areaByName, uvByName, windByName = {}, {}, {}
-	local ok, meshes = pcall(util.GetModelMeshes, mdl, 0, 0)
-	if ok and meshes then
+	local meshes
+	if G.U and G.U.GetCachedModelMeshes then
+		meshes = G.U.GetCachedModelMeshes(mdl)
+	else
+		local ok, m = pcall(util.GetModelMeshes, mdl, 0, 0)
+		if ok then meshes = m end
+	end
+	if meshes then
+		local totalTris = 0
+		for _, m in ipairs(meshes) do
+			if m.triangles then totalTris = totalTris + math.floor(#m.triangles / 3) end
+		end
+		local globalStep = totalTris > 4000 and math.max(1, math.floor(totalTris / 3000)) or 1
 		for _, m in ipairs(meshes) do
 			local tris = m.triangles
 			local area, uv = 0, 0
@@ -76,12 +87,15 @@ function E.ModelInfo(ent)
 			local st = windByName[name]
 			if not st then st = { pos = {}, neg = {}, posA = 0, negA = 0 } windByName[name] = st end
 			if tris then
-				for i = 1, #tris - 2, 3 do
+				local nTri = math.floor(#tris / 3)
+				local step = nTri > 4000 and math.max(globalStep, math.floor(nTri / 3000)) or globalStep
+				local inc = step * 3
+				for i = 1, #tris - 2, inc do
 					local a, b, c = tris[i], tris[i + 1], tris[i + 2]
 					if a and b and c and a.pos and b.pos and c.pos then
-						area = area + triArea(a.pos, b.pos, c.pos)
+						area = area + triArea(a.pos, b.pos, c.pos) * step
 						if a.u and b.u and c.u then
-							uv = uv + math.abs((b.u - a.u) * (c.v - a.v) - (c.u - a.u) * (b.v - a.v)) * 0.5
+							uv = uv + math.abs((b.u - a.u) * (c.v - a.v) - (c.u - a.u) * (b.v - a.v)) * 0.5 * step
 						end
 						UVStats(st, a, b, c)
 					end
@@ -309,6 +323,10 @@ E.inVM = nil
 local function RecordVMBones(ent, d)
 	d = d or E.domains[ent]
 	if not d or not IsValid(ent) then return end
+	if not IsLive(d) and #d.impacts == 0 then return end
+	local f = FrameNumber()
+	if d.vmBonesFrame == f and d.vmBones then return end
+	d.vmBonesFrame = f
 	local n = ent.GetBoneCount and ent:GetBoneCount() or 0
 	local mats = d.vmBones or {}
 	for i = 0, n - 1 do
@@ -390,8 +408,9 @@ function E.Get(ent, create)
 	-- (1.26.10) your first-person weapon: metal (its materials read as cloth, and blood soaked into it out of sight); the gloves
 	-- of the first-person hands: rubber (blood stays on them)
 	local cls = ent:GetClass()
+	local topArea = mi.subs[1] and mi.subs[1].area or 0
 	for n, info in ipairs(mi.subs) do
-		local size = (n == 1 and not gib) and big or small
+		local size = (not gib and (n == 1 or (not info.face and topArea > 0 and info.area > topArea * 0.32))) and big or small
 		local kind = propKind or info.kind
 		local lpth = string.lower(info.path or "")
 		if cls == "viewmodel" and not (string.find(lpth, "hand", 1, true) or string.find(lpth, "arm", 1, true) or string.find(lpth, "skin", 1, true)) then
@@ -602,7 +621,9 @@ end
 
 function E.TrimAftermath()
 	local list = {}
-	for ent, d in pairs(E.domains) do if HasAft(d) and not IsLive(d) then list[#list + 1] = { ent, d } end end
+	for ent, d in pairs(E.domains) do
+		if HasAft(d) and not IsLive(d) and not (IsValid(ent) and IsVMEnt(ent)) then list[#list + 1] = { ent, d } end
+	end
 	local cap = G.Budget.Caps().aftb
 	if #list <= cap then return end
 	local eye = EyePos()
@@ -837,6 +858,8 @@ local function StampPass(d)
 				render.SetRenderTargetEx(1, nil)
 				render.PopRenderTarget()
 				sub.hasBlood = true
+				sub.acDirty = true
+				E.simStepSeq = (E.simStepSeq or 0) + 1
 			end
 		end
 		first = first + n
@@ -884,6 +907,7 @@ local function ForcePass(d, now)
 end
 
 local function SimPass(d, dt)
+	local tex = 0
 	for _, sub in ipairs(d.subs) do
 		if sub.slot and sub.hasBlood then
 			local s = sub.slot
@@ -898,17 +922,24 @@ local function SimPass(d, dt)
 			render.SetMaterial(mat)
 			GPU.FullQuad(s.size, s.size, { 0, 0, 0, 0 })
 			G.Prof.Count("body sim steps")
+			tex = tex + s.size * s.size
 			render.SetRenderTargetEx(2, nil)
 			render.SetRenderTargetEx(1, nil)
 			render.PopRenderTarget()
 			sub.cur = dst
+			sub.acDirty = true
 		end
+	end
+	if tex > 0 then
+		E.simStepSeq = (E.simStepSeq or 0) + 1
+		G.Prof.Count("body texels stepped (M)", tex / 1e6)
 	end
 end
 
 function E.Update(frameDt)
 	if not G.cv.enable:GetBool() then return end
 	Shared()
+	G.Prof.Count("body texels stepped (M)", 0)
 	local now = CurTime()
 	local hz = G.cv.simhz:GetFloat()
 	local step = 1 / hz
@@ -961,10 +992,21 @@ function E.Update(frameDt)
 			-- (your hands / weapon: here too, after the frame, from the bones read when they were last drawn - see RecordVMBones;
 			-- E.vmPassesInPass = true does them in the view model pass instead, as test 10 did)
 			local passes = not vm or (not E.vmPassesInPass and d.vmBones ~= nil and now - (d.vmBonesT or -1) < 0.25)
+			local govP = G.Gov and (G.Gov.p or 0) or 0
 			if #d.impacts > 0 and passes then
-				if not d.forceValid then ForcePass(d, now) end
-				StampPass(d)
-				if vm then E.vmAfterPasses = (E.vmAfterPasses or 0) + 1 end
+				local deferStamp = false
+				if not vm and d.forceValid and rest > 1.5 and #d.impacts < 4 and (now - (d.lastStampT or 0)) < 0.22 * (1 + govP) then
+					deferStamp = true
+					for k = 1, #d.impacts do
+						if (d.impacts[k].kind or 0) ~= 1 then deferStamp = false break end
+					end
+				end
+				if not deferStamp then
+					if not d.forceValid then ForcePass(d, now) end
+					StampPass(d)
+					d.lastStampT = now
+					if vm then E.vmAfterPasses = (E.vmAfterPasses or 0) + 1 end
+				end
 			end
 			if active then
 				local fRate = dist < 1200 and 15 or 5
@@ -973,7 +1015,8 @@ function E.Update(frameDt)
 				if G.Gov then fRate = G.Gov.BodyForceHz(fRate, dist, seen) end
 				if frameDt > 0.05 then fRate = math.min(fRate, 0.5 / frameDt) end
 				d.forceAcc = d.forceAcc + frameDt
-				if passes and (d.forceAcc >= 1 / fRate or not d.forceValid) then
+				local pauseForce = (not seen and rest > 1.0 and d.forceValid)
+				if passes and not pauseForce and (d.forceAcc >= 1 / fRate or not d.forceValid) then
 					d.forceAcc = 0
 					ForcePass(d, now)
 					if vm then E.vmAfterPasses = (E.vmAfterPasses or 0) + 1 end
@@ -1000,7 +1043,9 @@ function E.Update(frameDt)
 			local settle = settle0
 			if G.Gov then settle = math.max(settle * G.Gov.SettleMul(dist, seen), 8) end
 			local bleeding = G.Wounds and G.Wounds.IsBleeding and G.Wounds.IsBleeding(ent)
-			if aftermath and not vm and not bleeding and #d.impacts == 0 and now - d.touched > (rest > 3 and settle or settle * 2) then
+			local settleWait = vm and 14 or (rest > 3 and settle or settle * 2)
+			local pressureBake = govP > 0.6 and not vm and rest > 4 and quiet > 10
+			if aftermath and (not bleeding or pressureBake) and #d.impacts == 0 and now - d.touched > (pressureBake and 8 or settleWait) then
 				E.Bake(d)
 			end
 		elseif NeedsAttach(d, ent) then
@@ -1021,7 +1066,8 @@ function E.Reduce(tiles)
 			local bsize = Vector(2 * r, 2 * r, 2 * r)
 			local origin = d.hist[1] and d.hist[1].o or ent:GetPos()
 			for _, sub in ipairs(d.subs) do
-				if sub.slot and sub.hasBlood and #tiles < 240 then
+				if sub.slot and sub.hasBlood and sub.acDirty and #tiles < 240 then
+					sub.acDirty = false
 					local s = sub.slot
 					local mat = s.reduce[sub.cur]
 					mat:SetTexture("$texture2", s.pos[sub.lastPos or 1])
@@ -1073,6 +1119,28 @@ function E.HasStatic()
 	return false
 end
 
+function E.HasVisibleStatic()
+	if not G.cv.enable:GetBool() or next(E.domains) == nil then return false end
+	local eye = EyePos()
+	for ent, d in pairs(E.domains) do
+		if IsValid(d.proxy) and HasAft(d) and Visible(ent, eye) then return true end
+	end
+	return false
+end
+
+function E.HasVisibleLive()
+	if not G.cv.enable:GetBool() or next(E.domains) == nil then return false end
+	local eye = EyePos()
+	for ent, d in pairs(E.domains) do
+		if IsValid(d.proxy) then
+			local any = false
+			for _, sub in ipairs(d.subs) do if sub.slot and sub.hasBlood then any = true break end end
+			if any and Visible(ent, eye) then return true end
+		end
+	end
+	return false
+end
+
 function E.DrawStatic()
 	if not G.cv.enable:GetBool() then return 0 end
 	local sw, sh = G.ViewSize()
@@ -1098,11 +1166,18 @@ function E.DrawStatic()
 			local dAbs = G.AbsorbAged(d.btype or 0, dF)
 			local dShine = G.ShineAged(dF, dAge)
 			local dGloss = math.min(gloss, 1) + (gloss - math.min(gloss, 1)) * dShine
+			local defSubs = nil
+			if GHMFL and GHMFL.Bodies and GHMFL.NextGen and GHMFL.NextGen.WillDrawDeformPhysBlood then
+				local fb = GHMFL.Bodies[ent]
+				if fb and fb.deformActive and fb.deform and fb.deform.subs and GHMFL.NextGen.WillDrawDeformPhysBlood(fb, ent) then
+					defSubs = fb.deform.subs
+				end
+			end
 			for pass = 1, Passes(d) do
 				local drew = false
 				for i = 0, math.max(n, 1) - 1 do render.MaterialOverrideByIndex(i, noDraw) end
 				for _, sub in ipairs(d.subs) do
-					if sub.aft and InPass(sub, pass) then
+					if sub.aft and InPass(sub, pass) and not (defSubs and defSubs[sub.index]) then
 						local mat = StaticMat(sub)
 						mat:SetTexture("$basetexture", sub.aft.rt)
 						GPU.SetC(mat, 0, 1 / sw, 1 / sh, 1 / sub.size, now)
@@ -1143,11 +1218,18 @@ function E.DrawOverlays()
 				local light = G.Light.Get(ent, ent:WorldSpaceCenter())
 				local probe = G.Probes and G.Probes.TexAt(ent:WorldSpaceCenter())
 				local n = MatCount(d, ent)
+				local defSubs = nil
+				if GHMFL and GHMFL.Bodies and GHMFL.NextGen and GHMFL.NextGen.WillDrawDeformPhysBlood then
+					local fb = GHMFL.Bodies[ent]
+					if fb and fb.deformActive and fb.deform and fb.deform.subs and GHMFL.NextGen.WillDrawDeformPhysBlood(fb, ent) then
+						defSubs = fb.deform.subs
+					end
+				end
 				for pass = 1, Passes(d) do
 					local drew = false
 					for i = 0, math.max(n, 1) - 1 do render.MaterialOverrideByIndex(i, noDraw) end
 					for _, sub in ipairs(d.subs) do
-						if sub.slot and sub.hasBlood and InPass(sub, pass) then
+						if sub.slot and sub.hasBlood and InPass(sub, pass) and not (defSubs and defSubs[sub.index]) then
 							local mat = sub.slot.overlay[sub.cur]
 							GPU.SetC(mat, 0, 1 / sw, 1 / sh, 1 / sub.size, now)
 							GPU.SetC(mat, 1, d.oxy, E.LookPair(d), GPU.PackZW(normalDepth, sub.surf.fabric or 0, d.btype or 0))
@@ -1182,6 +1264,8 @@ local function ViewModelFrame()
 		vmFB = GPU.RT("vmfb_" .. w .. "x" .. h, w, h, GPU.FMT_RGBA8)
 		vmFBW, vmFBH = w, h
 	end
+	-- Always capture current render target right before drawing blood on either vm or c_hands:
+	-- c_hands render after PostDrawViewModel, so reusing the pre-hands copy makes bloody c_hands invisible.
 	render.CopyRenderTargetToTexture(vmFB)
 	return vmFB
 end

@@ -20,7 +20,11 @@
 // =====================================================================================
 sampler State  : register(s0);
 sampler FB     : register(s1);
+#if GHMPB_STATIC
+sampler AftDent : register(s2);     // (2.1.0) baked aftermath dent/smudge/soakWick RGBA8 (R=dentH, GB=smudge, A=soakWick)
+#else
 sampler Bed    : register(s2);
+#endif
 sampler SurfBump : register(s3);
 sampler Aux    : register(s4);
 sampler ProbeT : register(s5);      // (1.25.0: the reflection probe atlas of the blood group, ghmpb_shade.h)
@@ -63,7 +67,7 @@ float3 ssr(PS_INPUT i, float3 P, float3 R, float rough, out float conf)
 	[loop] for (int k = 0; k < 4; k++)
 	{
 #if GHMPB_STATIC && GHMPB_FBBLUR_STATIC && GHMPB_ARMA
-		// (PhysBlood 2.0) identical to live surfcoat_ps30 ssr6: eliminates settled-vs-live "lighter square" reflection seam
+		// (PhysBlood 2.1) identical to live surfcoat_ps30 ssr6: luminance-clamped to prevent white-coat glare blobs
 		float d = 12.0 * exp2(1.41 * k);
 		float dw = 0.35 + 0.42 * k;
 		float4 Q = float4(P + R * d, 1.0);
@@ -73,7 +77,10 @@ float3 ssr(PS_INPUT i, float3 P, float3 R, float rough, out float conf)
 			float2 ruv = c.xy / c.w * float2(0.5, -0.5) + 0.5 + 0.5 * SC0.xy;
 			float2 e2 = min(ruv, 1.0 - ruv);
 			float ew = saturate(min(e2.x, e2.y) * 11.0);
-			acc += ghmpb_reflBoost(ghmpb_toLinear(tex2Dlod(FBBlurT, float4(ruv, 0, 0)).rgb)) * ew * dw;
+			float3 sLin = ghmpb_toLinear(tex2Dlod(FBBlurT, float4(ruv, 0, 0)).rgb);
+			float sLum = ghmpb_luma(sLin);
+			sLin *= min(1.0, 0.85 / max(sLum, 1e-4));
+			acc += sLin * ew * dw;
 			wsum += ew * dw;
 		}
 #else
@@ -92,7 +99,10 @@ float3 ssr(PS_INPUT i, float3 P, float3 R, float rough, out float conf)
 			float3 t = tex2Dlod(FB, float4(ruv, 0, 0)).rgb * 2.0;
 			t += tex2Dlod(FB, float4(ruv + float2(blur, 0), 0, 0)).rgb;
 			t += tex2Dlod(FB, float4(ruv - float2(0, blur), 0, 0)).rgb;
-			acc += ghmpb_reflBoost(ghmpb_toLinear(t * 0.25)) * ew * dw;
+			float3 sLin = ghmpb_toLinear(t * 0.25);
+			float sLum = ghmpb_luma(sLin);
+			sLin *= min(1.0, 0.85 / max(sLum, 1e-4));
+			acc += sLin * ew * dw;
 			wsum += ew * dw;
 		}
 #endif
@@ -342,6 +352,8 @@ float4 main(PS_INPUT i) : COLOR
 	// (their wet + dried blood: a dried pool has no wet blood left)
 	float serRim = 0.0, serHalo = 0.0;
 #if GHMPB_STATIC
+	// (2.1.0) Check frozen porous outward soaking rim in AftDent (s2) for clip only; re-sampled at composite to save temp regs!
+	float aftClip = saturate(tex2Dlod(AftDent, float4(uv, 0, 0)).a) * step(0.1, ghmpb_mat(4.0, 0.0).x) * fm.w * (1.0 - sideCut) * (1.0 - cov) * fade;
 	[branch] if (ghmpb_serumOn() > 0.5 && fm.z > 0.6)
 	{
 		float rS = tx * 6.0, rL = tx * 16.0;
@@ -359,8 +371,10 @@ float4 main(PS_INPUT i) : COLOR
 		serHalo = rimN * smoothstep(0.1, 0.6, max(nb1, 0.55 * nb2)) * (1.0 - saturate(cov * 1.5)) * fm.w * (1.0 - sideCut)
 		        * saturate((fm.z - 0.6) / 0.3) * smoothstep(0.15, 0.7, ghmpb_layerDry()) * fade;
 	}
-#endif
+	clip(max(max(alive, halo * fade), max(serHalo, aftClip)) - 0.002);
+#else
 	clip(max(max(alive, halo * fade), serHalo) - 0.002);
+#endif
 	// (what the halo does at the end, as one value: 1.19.0, the world shader at the ps_3_0 temp register limit)
 	float haloW = halo * fade * (1.0 - saturate(alive));
 
@@ -386,6 +400,7 @@ float4 main(PS_INPUT i) : COLOR
 #endif
 	float3 slope;
 	float rimW;
+	float dentAbs = 0.0;
 #if GHMPB_ARMA
 	// (PhysBlood 2.0) identical real-depth texel central-difference meniscus slope & neighbor-dry rimW as surfbase/surfcoat
 	{
@@ -394,10 +409,23 @@ float4 main(PS_INPUT i) : COLOR
 		float hU0 = fetchFilm(clamp(uv - float2(0, tx), lo, hi), tx, false).x, hD0 = fetchFilm(clamp(uv + float2(0, tx), lo, hi), tx, false).x;
 		float dhdu = (hR0 - hL0) * 0.5 / tx / 19.05;
 		float dhdv = (hD0 - hU0) * 0.5 / tx / 19.05;
+#if GHMPB_STATIC
+		// Add frozen footprint & displaced rim slope from AftDent.r
+		float dC = tex2Dlod(AftDent, float4(uv, 0, 0)).r * 2.0 - 1.0;
+		float dL = tex2Dlod(AftDent, float4(clamp(uv - float2(tx, 0), lo, hi), 0, 0)).r * 2.0 - 1.0;
+		float dR = tex2Dlod(AftDent, float4(clamp(uv + float2(tx, 0), lo, hi), 0, 0)).r * 2.0 - 1.0;
+		float dU = tex2Dlod(AftDent, float4(clamp(uv - float2(0, tx), lo, hi), 0, 0)).r * 2.0 - 1.0;
+		float dD = tex2Dlod(AftDent, float4(clamp(uv + float2(0, tx), lo, hi), 0, 0)).r * 2.0 - 1.0;
+		float dSc = 0.42 * smoothstep(0.03, 0.24, h + s * 0.5);
+		dhdu += (dR - dL) * 0.5 * dSc / tx / 19.05;
+		dhdv += (dD - dU) * 0.5 * dSc / tx / 19.05;
+		dentAbs = saturate(abs(dC) * 2.2);
+#endif
 		slope = dhdu * Tw / max(dot(Tw, Tw), 1e-8) + dhdv * Bw / max(dot(Bw, Bw), 1e-8);
-		rimW = 1.0 - smoothstep(0.15, 0.5, min(min(hL0, hR0), min(hU0, hD0)) / max(h, 0.02));
+		float minNbH = min(min(hL0, hR0), min(hU0, hD0));
+		rimW = smoothstep(0.018, 0.065, h) * (1.0 - smoothstep(0.004, 0.016, minNbH));
 	}
-	slope *= lerp(lerp(0.2, 0.08, smoothstep(0.3, 1.2, h)), 1.0, rimW);
+	slope *= lerp(lerp(0.2, 0.08, smoothstep(0.3, 1.2, h)), 1.0, max(rimW, dentAbs));
 #else
 	if (cubic)
 	{
@@ -460,7 +488,15 @@ float4 main(PS_INPUT i) : COLOR
 	}
 
 	GHMPB_Film f;
-	f.h = h; f.s = s; f.clot = fm.z; f.slope = slope;
+#if GHMPB_STATIC
+	{
+		float dH = tex2Dlod(AftDent, float4(uv, 0, 0)).r * 2.0 - 1.0;
+		f.h = h > 0.02 ? max(h + dH * 0.65, 0.02) : h;
+	}
+#else
+	f.h = h;
+#endif
+	f.s = s; f.clot = fm.z; f.slope = slope;
 	f.alt = altF;
 #if GHMPB_CAZ
 	f.oxy = caz_oxy(oxyF, cazD, cazW);
@@ -558,21 +594,19 @@ float4 main(PS_INPUT i) : COLOR
 #endif
 		{
 			reflIn = ssr(i, P, Rr, roughR, reflConf);
-			// Without a depth buffer the samples cannot tell whether they hit anything: a ray going up (seen from
-			// above, the reflection of the sky or a ceiling) lands on screen on whatever lies beyond the pool - the
-			// floor - so only near-grazing reflections (bodies, walls and props standing around the pool) are taken
-			// from the screen; steeper ones come from the cubemap
-			reflConf *= saturate(1.0 - 1.75 * dot(Rr, Ng));
+			// Grazing-Fresnel weight prevents bright foreground clothes/sky from creating white blobs when looking straight down
+			float NoVs = saturate(dot(sp.N, sp.V));
+			reflConf *= saturate(1.0 - 1.75 * dot(Rr, Ng)) * lerp(0.08, 1.0, pow(1.0 - NoVs, 3.0));
 			reflConf *= ghmpb_pt(385.0, 0.0).w > 0.5 ? 0.40 : 1.0;
 		}
 #if GHMPB_SHARP
-		// (1.26.12) the scene's own reflection at the sharp level (ghmpb_sharpScale), the blurred one stays dim: sp.Fr carries
-		// the dim scale, so the screen / mirror reflection is weighted up by the ratio of the two (the aftermath does not flow:
-		// the fresh share from the clotting only)
 		float frS = 1.0 - q.cf;
-		float kS = max(ghmpb_sharpScale(frS) / max(ghmpb_reflScale() * min(1.0 + 0.3 * ghmpb_freshShine() * frS, 8.0), 1e-4), 1.0);
+		float rEnvS = min(ghmpb_reflScale() * (1.0 + 0.30 * ghmpb_freshShine() * frS), 1.0);
+		float kS = min(max(min(ghmpb_sharpScale(frS), 2.2) / max(rEnvS, 1e-4), 1.0), 2.2);
+		sp.Fr = min(sp.Fr, 0.35);
 		sp.col += sp.Fr * (reflIn * kS - sp.env) * reflConf;
 #else
+		sp.Fr = min(sp.Fr, 0.35);
 		sp.col += sp.Fr * (reflIn - sp.env) * reflConf;
 #endif
 		// (1.19.0, pool look: light that went through the blood to the floor and back was scattered on the way - under wet
@@ -636,6 +670,21 @@ float4 main(PS_INPUT i) : COLOR
 #endif
 		col = lerp(fb, col, saturate(alive));
 	}
+	// (2.1.0) Preserved porous outward capillary soaking rim on aftermath patches (re-sampled late to keep temp regs <= 32!)
+	float aftSoakLate = 0.0;
+#if GHMPB_STATIC
+	{
+		float porL = saturate(ghmpb_mat(4.0, max(0.0, -col.r * 0.0)).x);
+		float wkL = saturate(tex2Dlod(AftDent, float4(uv, max(0.0, -col.g * 0.0), 0)).a);
+		aftSoakLate = (porL > 0.1) ? (wkL * saturate(porL * 1.35) * (1.0 - saturate(alive))) : 0.0;
+		if (aftSoakLate > 0.002)
+		{
+			float dryAs = saturate(0.55 + ghmpb_layerDry() * 0.45);
+			float3 soakTint = lerp(float3(0.55, 0.12, 0.07), float3(0.46, 0.17, 0.08), dryAs);
+			col = lerp(col, fb * lerp(1.0, soakTint * 1.32, saturate(aftSoakLate * 0.78)), saturate(aftSoakLate));
+		}
+	}
+#endif
 	// (1.26.9c) the serum that ran out past the clot: the floor shows through it, a little darker (wet) and tinted a watery
 	// straw-pink
 	if (serHalo > 0.001) col = lerp(col, fb * float3(0.70, 0.52, 0.40), serHalo * (1.0 - saturate(alive)));
@@ -643,7 +692,7 @@ float4 main(PS_INPUT i) : COLOR
 	{
 		float haloType = ghmpb_mat(1.0, 0.4).w;
 		float3 tint = haloType > 1.5 ? float3(0.96, 0.84, 0.68) : (haloType > 0.5 ? float3(1.0, 0.5, 0.55) : float3(0.72, 0.70, 0.68));
-		col = lerp(col, fb * tint, haloW);
+		col = lerp(col, fb * tint, haloW * (1.0 - saturate(aftSoakLate)));
 	}
 	return float4(ghmpb_toSRGB(col), 1.0);
 }

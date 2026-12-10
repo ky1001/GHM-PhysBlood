@@ -183,26 +183,79 @@ local function HumanFootBones(e)
 	return bl or false, br or false
 end
 
-local function Print(st, f, pos, face, faceR, scale, speed, turnRate, strafeDot, exactFootPos)
-	local L = st.load[f]
-	local stepNum = (st.steps[f] or 0) + 1
-	if L < MIN_LOAD or stepNum > MAX_STEPS_PER_FOOT then
-		st.load[f] = 0
-		return
+local function StepDentInPool(st, f, tr, dir, right, R, sideOrShape, isCreature, speed, turnRate, mv, dt, maxLoad)
+	local S = G.Surfaces
+	if not S or not tr then return false, false end
+	local pos = tr.HitPos
+	local now = CurTime()
+	local liveP = S.HasLiveBloodAt and S.HasLiveBloodAt(pos, tr.HitNormal) or nil
+	local wet = S.WetAt and S.WetAt(pos, now) or 0
+	local hProbe = st.lastH and st.lastH[f] or 0
+	local hasWet = wet > 0.08 or hProbe > 0.04 or (st.inPool and st.inPool[f] and now - (st.inPoolT[f] or 0) < 0.15)
+	if not liveP and not hasWet then return false, false end
+
+	-- Build directional slide/pivot velocity vector for thick-pool smudging
+	local invDt = 1 / math.max(dt or 0.04, 0.02)
+	local sv = mv and (mv * invDt) or Vector(0, 0, 0)
+	local trRate = turnRate or 0
+	if math.abs(trRate) > 25 then
+		local footSgn = f == 1 and -1 or 1
+		local pivot = dir * (-footSgn * math.Clamp(trRate * 0.14, -55, 55)) + right * math.Clamp(trRate * 0.12, -55, 55)
+		sv = sv + pivot
 	end
+
+	local dented = false
+	if liveP and S.FootDent then
+		dented = S.FootDent(pos, tr.HitNormal, dir, sv, R, sideOrShape, isCreature, (speed or 0) > 155)
+	end
+
+	-- Load blood onto sole immediately when stepping directly in wet blood (even on first clean step)
+	if wet > 0.15 or hProbe > 0.06 then
+		local hLoad = math.max(wet * 0.55, hProbe)
+		local L = math.min(maxLoad or LOAD_MAX, hLoad * 0.65)
+		if L > st.load[f] + 0.02 then
+			st.load[f] = L
+			st.steps[f] = 0
+			if liveP then st.oxy, st.btype = liveP.oxy or st.oxy or 0.65, liveP.btype or st.btype or 0 end
+			F.stats.pickups = F.stats.pickups + 1
+		end
+	end
+
+	local inDeep = (wet > 0.65) or (hProbe > 0.28)
+	return dented, inDeep
+end
+
+local function Print(st, f, pos, face, faceR, scale, speed, turnRate, strafeDot, exactFootPos, mv, dt)
 	local side = f == 1 and -1 or 1
 	local stanceMul = math.Clamp(1.05 - (speed or 0) / 650, 0.72, 1.05)
 	local c = exactFootPos or (pos + faceR * (FOOT_SIDE * side * scale * stanceMul))
 	local tr = Ground(c)
 	if not tr then return end
-	local now = CurTime()
-	if st.inPool and st.inPool[f] and now - (st.inPoolT[f] or 0) < 0.12 then return end
-	st.steps[f] = stepNum
 	local splayDeg = (7.5 + math.Clamp((speed or 0) / 50, 0, 4.5)) * side
 		+ math.Clamp((turnRate or 0) * 0.06, -14, 14)
 		+ (strafeDot or 0) * 9
 	local toe = math.rad(splayDeg)
 	local dir = (face * math.cos(toe) + faceR * math.sin(toe)):GetNormalized()
+
+	local _, inDeep = StepDentInPool(st, f, tr, dir, faceR, SOLE_R * scale * 0.96, side, false, speed, turnRate, mv, dt, LOAD_MAX)
+	local L = st.load[f]
+	local stepNum = (st.steps[f] or 0) + 1
+	if inDeep then
+		-- Inside a deep wet pool: crisp boot dent, raised rim, ripple & sole pickup already done (splash when running fast)
+		if (speed or 0) > 125 and G.Particles and G.Particles.Spawn then
+			local kd = (dir + tr.HitNormal * U.RandRange(0.4, 0.8) + faceR * U.RandRange(-0.3, 0.3)):GetNormalized()
+			G.Particles.Spawn({ pos = tr.HitPos + tr.HitNormal * 0.5 + dir * (SOLE_R * scale * 0.5),
+				vel = kd * math.Clamp((speed or 120) * U.RandRange(0.32, 0.55), 45, 165),
+				r = U.RandRange(0.32, 0.58), oxy = st.oxy or 0.65, btype = st.btype or 0,
+				stretch = U.RandRange(1.3, 1.8), spin = U.RandRange(-25, 25) })
+		end
+		return
+	end
+	if L < MIN_LOAD or stepNum > MAX_STEPS_PER_FOOT then
+		st.load[f] = 0
+		return
+	end
+	st.steps[f] = stepNum
 	local loadFrac = math.Clamp(L / LOAD_MAX, 0, 1)
 	local stepFrac = math.Clamp(1 - (stepNum - 1) / MAX_STEPS_PER_FOOT, 0.08, 1)
 	local t = math.min(loadFrac, stepFrac)
@@ -234,24 +287,21 @@ local function Print(st, f, pos, face, faceR, scale, speed, turnRate, strafeDot,
 	if st.load[f] < MIN_LOAD then st.load[f] = 0 end
 end
 
-local function PrintCreature(st, f, pos, face, faceR, scale, prof)
-	local L = st.load[f]
-	local stepNum = (st.steps[f] or 0) + 1
+local function PrintCreature(st, f, pos, face, faceR, scale, prof, speed, turnRate, mv, dt)
 	local maxL = prof.loadMax or LOAD_MAX
-	if L < MIN_LOAD or stepNum > MAX_STEPS_PER_FOOT then
-		st.load[f] = 0
-		return
-	end
-	if st.inPool and st.inPool[f] and CurTime() - (st.inPoolT[f] or 0) < 0.12 then return end
-	st.steps[f] = stepNum
-	local loadFrac = math.Clamp(L / maxL, 0, 1)
+	local anyDeep, anyPrinted = false, false
+	local R_base = prof.r * scale
+	local L0 = st.load[f]
+	local stepNum = (st.steps[f] or 0) + 1
+	local canCarry = L0 >= MIN_LOAD and stepNum <= MAX_STEPS_PER_FOOT
+	local loadFrac = math.Clamp(L0 / maxL, 0, 1)
 	local stepFrac = math.Clamp(1 - (stepNum - 1) / MAX_STEPS_PER_FOOT, 0.08, 1)
 	local t = math.min(loadFrac, stepFrac)
-	local R = prof.r * scale * (0.86 + 0.14 * t)
+	local R = R_base * (0.86 + 0.14 * t)
 	local Rmm = R * 19.05
-	local film = L * TRANSFER * G.cv.footamt:GetFloat() * (0.3 + 0.7 * t)
+	local film = L0 * TRANSFER * G.cv.footamt:GetFloat() * (0.3 + 0.7 * t)
 	local vol = film * AREA[prof.shape] * Rmm * Rmm
-	local fresh = math.Clamp(L / 0.28, 0.04, 1)   -- (1.26.6) 1.26.0 freshness, as for human soles
+	local fresh = math.Clamp(L0 / 0.28, 0.04, 1)   -- (1.26.6) 1.26.0 freshness, as for human soles
 	local residue = 0.3
 	for _, ft in ipairs(prof.feet) do
 		if ft[3] == f then
@@ -260,16 +310,30 @@ local function PrintCreature(st, f, pos, face, faceR, scale, prof)
 				local sgn = ft[2] < 0 and -1 or 1
 				local yaw = math.rad((ft[4] or 0) * sgn)
 				local dir = face * math.cos(yaw) + faceR * math.sin(yaw)
-				if G.Surfaces.Impact(tr.HitPos, tr.HitNormal, dir, R, vol, 5, sgn * (4 + prof.shape), fresh, residue, tr,
-					st.oxy or 0.6, st.btype or 0) then
-					F.stats.prints = F.stats.prints + 1
-					F.stats.creature = F.stats.creature + 1
+				local _, inDeep = StepDentInPool(st, f, tr, dir, faceR, R_base, sgn * (4 + prof.shape), true, speed, turnRate, mv, dt, maxL)
+				if inDeep then
+					anyDeep = true
+				elseif canCarry then
+					if G.Surfaces.Impact(tr.HitPos, tr.HitNormal, dir, R, vol, 5, sgn * (4 + prof.shape), fresh, residue, tr,
+						st.oxy or 0.6, st.btype or 0) then
+						F.stats.prints = F.stats.prints + 1
+						F.stats.creature = F.stats.creature + 1
+						anyPrinted = true
+					end
 				end
 			end
 		end
 	end
-	st.load[f] = L * KEEP
-	if st.load[f] < MIN_LOAD then st.load[f] = 0 end
+	if anyDeep then return end
+	if not canCarry then
+		st.load[f] = 0
+		return
+	end
+	if anyPrinted then
+		st.steps[f] = stepNum
+		st.load[f] = L0 * KEEP
+		if st.load[f] < MIN_LOAD then st.load[f] = 0 end
+	end
 end
 
 local function Walker(e, now)
@@ -295,6 +359,33 @@ local function Walker(e, now)
 	st.pos = pos
 	local kd = math.exp(-dt / DRY_TAU)
 	st.load[1], st.load[2] = st.load[1] * kd, st.load[2] * kd
+	local maxLoad = human and LOAD_MAX or (prof.loadMax or LOAD_MAX)
+
+	for f = 1, 2 do
+		for _, ps in ipairs(st.pq[f]) do
+			if ps.hT and ps.hT ~= ps.seen then
+				ps.seen = ps.hT
+				if ps.hT >= st.lastHT[f] then st.lastH[f], st.lastHT[f] = ps.h or 0, ps.hT end
+				if (ps.h or 0) > 0.065 and (ps.frost or 0) < 0.6 then
+					local L = math.min(maxLoad, (ps.h - 0.03) * 0.58)
+					if L > st.load[f] + 0.02 then
+						st.load[f] = L
+						st.steps[f] = 0
+						st.oxy, st.btype = ps.oxy, ps.btype
+						F.stats.pickups = F.stats.pickups + 1
+					end
+				end
+			end
+		end
+	end
+
+	local nearBlood = (G.Contact and G.Contact.NearBlood(pos, 2)) or (G.Lite and G.Lite.on and G.Lite.pools and #G.Lite.pools > 0)
+	if st.load[1] <= 0.01 and st.load[2] <= 0.01 and not nearBlood then
+		st.dist = 0
+		st.lastYaw = nil
+		st.inPool[1], st.inPool[2] = false, false
+		return
+	end
 
 	local tr = Ground(pos)
 	if not tr then st.dist = 0 return end
@@ -312,8 +403,6 @@ local function Walker(e, now)
 	local moveDir = step > 0.1 and (mv / step) or face
 	local moveDot = face:Dot(moveDir)
 	local strafeDot = right:Dot(moveDir)
-
-	local maxLoad = human and LOAD_MAX or (prof.loadMax or LOAD_MAX)
 
 	-- (1.26.11) True IK foot-bone tracking for nearby third-person human rigs (falls back to stride accumulator when distant or first-person)
 	local ikPos1, ikPos2, ikFwd1, ikFwd2
@@ -380,18 +469,27 @@ local function Walker(e, now)
 			end
 		end
 	end
-	for f = 1, 2 do
-		for _, ps in ipairs(st.pq[f]) do
-			if ps.hT and ps.hT ~= ps.seen then
-				ps.seen = ps.hT
-				if ps.hT >= st.lastHT[f] then st.lastH[f], st.lastHT[f] = ps.h or 0, ps.hT end
-				if (ps.h or 0) > 0.065 and (ps.frost or 0) < 0.6 then
-					local L = math.min(maxLoad, (ps.h - 0.03) * 0.58)
-					if L > st.load[f] + 0.02 then
-						st.load[f] = L
-						st.steps[f] = 0
-						st.oxy, st.btype = ps.oxy, ps.btype
-						F.stats.pickups = F.stats.pickups + 1
+
+	-- (2.1.0) Continuous sliding / shuffling / pivoting smudge inside thick pools (h > 0.30 mm)
+	if (speed > 18 or math.abs(turnRate) > 55) and G.Surfaces and G.Surfaces.FootDent then
+		st.smudgeT = st.smudgeT or { 0, 0 }
+		for f = 1, 2 do
+			if now >= (st.smudgeT[f] or 0) then
+				local side = f == 1 and -1 or 1
+				local ikP = f == 1 and ikPos1 or ikPos2
+				local fpos = ikP and Vector(ikP.x, ikP.y, tr.HitPos.z) or (Vector(pos.x, pos.y, tr.HitPos.z) + right * (side0 * side * scale))
+				local wet = G.Surfaces.WetAt and G.Surfaces.WetAt(fpos, now) or 0
+				local hThick = math.max(st.lastH[f] or 0, wet * 0.65)
+				if hThick > 0.30 then
+					local ftr = Ground(fpos)
+					if ftr then
+						local ikF = (f == 1 and ikFwd1 or ikFwd2)
+						local useFace = (ikF and ikF:Dot(face) > 0.15) and ikF or face
+						local useRight = useFace:Cross(UP)
+						local R = (human and SOLE_R * 0.94 or prof.r) * scale
+						local sideCode = human and side or (side * (4 + prof.shape))
+						StepDentInPool(st, f, ftr, useFace, useRight, R, sideCode, not human, speed, turnRate, mv, dt, maxLoad)
+						st.smudgeT[f] = now + 0.09
 					end
 				end
 			end
@@ -417,12 +515,10 @@ local function Walker(e, now)
 				st.ikStepT[f] = now
 				st.ikLastP[f] = Vector(fp)
 				anyTouch = true
-				if st.load[f] >= MIN_LOAD then
-					local ikF = (f == 1 and ikFwd1 or ikFwd2)
-					local useFace = (ikF and ikF:Dot(face) > 0.15) and ikF or face
-					local useRight = useFace:Cross(UP)
-					Print(st, f, pos, useFace, useRight, scale, speed, turnRate, strafeDot, Vector(fp.x, fp.y, pos.z))
-				end
+				local ikF = (f == 1 and ikFwd1 or ikFwd2)
+				local useFace = (ikF and ikF:Dot(face) > 0.15) and ikF or face
+				local useRight = useFace:Cross(UP)
+				Print(st, f, pos, useFace, useRight, scale, speed, turnRate, strafeDot, Vector(fp.x, fp.y, pos.z), mv, dt)
 			elseif not st.ikLastP[f] then
 				st.ikLastP[f] = Vector(fp)
 			end
@@ -448,12 +544,10 @@ local function Walker(e, now)
 	while st.dist >= stride do
 		st.dist = st.dist - stride
 		st.foot = 3 - st.foot
-		if st.load[st.foot] >= MIN_LOAD then
-			local t = math.Clamp(along / step, 0, 1)
-			local p = startP + (pos - startP) * t
-			if human then Print(st, st.foot, p, face, right, scale, speed, turnRate, strafeDot)
-			else PrintCreature(st, st.foot, p, face, right, scale, prof) end
-		end
+		local t = math.Clamp(along / step, 0, 1)
+		local p = startP + (pos - startP) * t
+		if human then Print(st, st.foot, p, face, right, scale, speed, turnRate, strafeDot, nil, mv, dt)
+		else PrintCreature(st, st.foot, p, face, right, scale, prof, speed, turnRate, mv, dt) end
 		along = along + stride
 	end
 end
@@ -463,6 +557,18 @@ function F.Update()
 	local now = CurTime()
 	if now < (F.next or 0) then return end
 	F.next = now + TICK
+	local hasWetWalker = false
+	for e, st in pairs(F.state) do
+		if not IsValid(e) then
+			F.state[e] = nil
+		elseif (st.load[1] or 0) > 0.01 or (st.load[2] or 0) > 0.01 then
+			hasWetWalker = true
+		end
+	end
+	if not hasWetWalker and G.HasAnyBlood and not G.HasAnyBlood() and not (G.Lite and G.Lite.on and G.Lite.pools and #G.Lite.pools > 0) then
+		if #walkers > 0 then walkers = {} end
+		return
+	end
 	Grid(now)
 	for _, e in ipairs(Walkers(EyePos(), now)) do
 		if IsValid(e) then

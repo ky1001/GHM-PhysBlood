@@ -39,13 +39,14 @@ local function Content()
 		return
 	end
 	local n = 0
-	n = AddDir("shaders/fxc/", "^ghmpb.*%.vcs$", n)
+	n = AddDir("shaders/fxc/", "^" .. (G.ShaderPrefix or "ghmpbc03_") .. ".*%.vcs$", n)
 	for _, d in ipairs({ "materials/ghmpb/", "materials/ghm_physblood/", "materials/models/ghmpb/" }) do
 		n = AddDir(d, "%.vmt$", n)
 		n = AddDir(d, "%.vtf$", n)
 		n = AddDir(d, "%.png$", n)
 	end
 	n = AddDir("models/ghmpb/", "%.mdl$", n)
+	n = AddDir("data_static/ghmpb/vat/", "%.dat$", n)
 	MsgC(Color(120, 200, 255), "[GHM PhysBlood] ", color_white, "no Workshop item found: " .. n .. " content files are sent through the server's downloads (set ghmpb_sv_workshop_id to use the Workshop)\n")
 end
 Content()

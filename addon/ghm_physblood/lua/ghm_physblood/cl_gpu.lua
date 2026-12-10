@@ -256,7 +256,7 @@ function GPU.UploadImpacts(list, first, count)
 	return rt
 end
 
-GPU.MATTAB_W, GPU.MATTAB_H = 64, 8
+GPU.MATTAB_W, GPU.MATTAB_H = 64, 16
 -- (1.26.12) the pool detail of Cazanu Blood Pools (his blood-surface map, used with his permission), drawn the way GHM
 -- PhysBlood for Arma 3 draws it (the shader side is ghmpb_caz.h): the world surface shaders have no free sampler, so the
 -- material table moved into a 2048 x 2048 atlas that holds his map as well (packed by tools/make_caz_atlas.py into
@@ -469,7 +469,7 @@ end
 
 GPU.aftPool = GPU.aftPool or {}
 GPU.aftCount = GPU.aftCount or 0
-function GPU.TakeAft(res)
+function GPU.TakeAft(res, withDent)
 	GPU.aftPool[res] = GPU.aftPool[res] or {}
 	local a = table.remove(GPU.aftPool[res])
 	if not a then
@@ -478,7 +478,15 @@ function GPU.TakeAft(res)
 		a = { res = res, rt = GPU.RT("aft" .. res .. "_" .. GPU.aftCount, res, res, GPU.FMT_RGBA8) }
 	end
 	render.PushRenderTarget(a.rt) render.Clear(0, 0, 0, 0) render.PopRenderTarget()
+	if withDent then
+		if not a.dentRt then
+			GPU.aftDentCount = (GPU.aftDentCount or 0) + 1
+			a.dentRt = GPU.RT("aftd" .. res .. "_" .. GPU.aftDentCount, res, res, GPU.FMT_RGBA8)
+		end
+		GPU.ClearTo(a.dentRt, 0.5, 0.5, 0.5, 0.0)
+	end
 	a.used = false
+	a.dentUsed = false
 	return a
 end
 
@@ -492,6 +500,37 @@ local scratch = {}
 local function Scratch(res)
 	if not scratch[res] then scratch[res] = GPU.RT("aftscratch" .. res, res, res, GPU.FMT_RGBA8) end
 	return scratch[res]
+end
+
+function GPU.BakeDentInto(a, dentRt)
+	if not a or not a.dentRt or not dentRt then return end
+	local res = a.res
+	if not GPU.matBakeDent then
+		GPU.matBakeDent = GPU.Mat("bakedent", "clip_vs30", "bakedent_ps30", { ["$tcsize0"] = 4 })
+	end
+	if not GPU.matCopy then
+		GPU.matCopy = GPU.Mat("aftcopy", "clip_vs30", "peek_ps30", { ["$tcsize0"] = 4, ["$tcsize1"] = 4 })
+		GPU.SetC(GPU.matCopy, 0, 1, 1, 1, 1)
+		GPU.SetC(GPU.matCopy, 1, 0, 0, 0, 0)
+	end
+	local old = nil
+	if a.dentUsed then
+		old = Scratch(res)
+		GPU.matCopy:SetTexture("$basetexture", a.dentRt)
+		render.PushRenderTarget(old)
+		render.SetMaterial(GPU.matCopy)
+		GPU.FullQuad(res, res, GPU.UVPayload)
+		render.PopRenderTarget()
+	end
+	local m = GPU.matBakeDent
+	m:SetTexture("$basetexture", dentRt)
+	m:SetTexture("$texture1", old or "vgui/white")
+	GPU.SetC(m, 0, old and 1 or 0, 0, 0, 0)
+	render.PushRenderTarget(a.dentRt)
+	render.SetMaterial(m)
+	GPU.FullQuad(res, res)
+	render.PopRenderTarget()
+	a.dentUsed = true
 end
 
 local function uvPayload(ci, u, v) return { u, v, 0, 0 } end

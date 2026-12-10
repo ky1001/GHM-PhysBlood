@@ -45,9 +45,79 @@ function U.SplatShape(vel, n, stretch)
 	return out, stretch
 end
 
+function U.IsSecondaryPass()
+	if render.GetRenderTarget() ~= nil then return true end
+	local arc9 = ARC9
+	if arc9 ~= nil and (arc9.OverDraw or arc9.RTScopeRender or arc9.InRTScope) then return true end
+	return false
+end
+
 function U.IsMainView(depth, sky, sky3d)
 	if not G.ScenePass(depth, sky, sky3d) then return false end
-	return render.GetRenderTarget() == nil
+	return not U.IsSecondaryPass()
+end
+
+function G.HasAnyBlood()
+	local S = G.Surfaces
+	if S then
+		if S.patches and next(S.patches) ~= nil then return true end
+		if S.after and next(S.after) ~= nil then return true end
+		if S.seepList and #S.seepList > 0 then return true end
+	end
+	local E = G.Entities
+	if E and E.domains and next(E.domains) ~= nil then return true end
+	local SM = G.SplatMesh
+	if SM then
+		if SM.HasAny then
+			if SM.HasAny() then return true end
+		elseif (SM.batches and #SM.batches > 0) or (SM.open and next(SM.open) ~= nil) then
+			return true
+		end
+	end
+	local P = G.Particles
+	if P then
+		if P.Count and P.Count() > 0 then return true end
+		if P.hang and #P.hang > 0 then return true end
+		if P.FarCount and P.FarCount() > 0 then return true end
+	end
+	local W = G.Wounds
+	if W and W.bodies and next(W.bodies) ~= nil then return true end
+	local R = G.Runs
+	if R and ((R.heads and #R.heads > 0) or (R.trails and next(R.trails) ~= nil)) then return true end
+	local WT = G.Water
+	if WT and WT.clouds and #WT.clouds > 0 then return true end
+	local V = G.VAT
+	if V and V.inst and #V.inst > 0 then return true end
+	local ST = G.Streams
+	if ST and ST.list and next(ST.list) ~= nil then return true end
+	local BL = G.Blades
+	if BL and BL.list and next(BL.list) ~= nil then return true end
+	local HL = G.Holes
+	if HL and HL.bodies and next(HL.bodies) ~= nil then return true end
+	local L = G.Lite
+	if L and L.on then
+		if (L.pools and #L.pools > 0) or (L.batches and #L.batches > 0)
+			or (L.open and L.open.list and #L.open.list > 0) or (L.bodies and next(L.bodies) ~= nil) then
+			return true
+		end
+	end
+	local PR = G.Props
+	if PR and PR.state and next(PR.state) ~= nil then return true end
+	local FT = G.Foot
+	if FT and FT.state then
+		for _, st in pairs(FT.state) do
+			if st.load and ((st.load[1] or 0) > 0.005 or (st.load[2] or 0) > 0.005) then return true end
+		end
+	end
+	local TY = G.Tyres
+	if TY and TY.state then
+		for _, st in pairs(TY.state) do
+			if (st.load or 0) > 0.004 then return true end
+		end
+	end
+	local SC = G.Screen
+	if SC and ((SC.drops and #SC.drops > 0) or (SC.SimActive and SC.SimActive())) then return true end
+	return false
 end
 
 function U.RefNearestBone(ent, pos)
@@ -144,26 +214,48 @@ function U.EntitySurface(ent, pos, dir)
 end
 
 U.corpses = U.corpses or {}
+local corpseMinX, corpseMinY, corpseMinZ = math.huge, math.huge, math.huge
+local corpseMaxX, corpseMaxY, corpseMaxZ = -math.huge, -math.huge, -math.huge
+local corpseHasBounds = false
+local corpseBoundsSrc = nil
 function U.RefreshCorpses()
 	local list = {}
 	local seen = {}
+	local mnX, mnY, mnZ = math.huge, math.huge, math.huge
+	local mxX, mxY, mxZ = -math.huge, -math.huge, -math.huge
 	local function add(e)
 		if IsValid(e) and not seen[e] and e:GetBoneCount() and e:GetBoneCount() > 1 then
 			seen[e] = true
 			list[#list + 1] = e
+			local c = e:WorldSpaceCenter()
+			local r = (e:BoundingRadius() or 40) + 32
+			if c.x - r < mnX then mnX = c.x - r end
+			if c.y - r < mnY then mnY = c.y - r end
+			if c.z - r < mnZ then mnZ = c.z - r end
+			if c.x + r > mxX then mxX = c.x + r end
+			if c.y + r > mxY then mxY = c.y + r end
+			if c.z + r > mxZ then mxZ = c.z + r end
 		end
 	end
 	for _, e in ipairs(ents.FindByClass("class C_ClientRagdoll")) do add(e) end
 	for e in pairs(G.Entities and G.Entities.domains or {}) do if IsValid(e) and e:EntIndex() < 0 then add(e) end end
 	U.corpses = list
+	corpseBoundsSrc = list
+	if #list > 0 then
+		corpseMinX, corpseMinY, corpseMinZ = mnX, mnY, mnZ
+		corpseMaxX, corpseMaxY, corpseMaxZ = mxX, mxY, mxZ
+		corpseHasBounds = true
+	else
+		corpseHasBounds = false
+	end
 end
 
 local ctr = {}
-local corpseSyncF, corpseFlat, corpseCand = -1, {}, {}
+local corpseSyncF, corpseSyncSrc, corpseFlat, corpseCand = -1, nil, {}, {}
 local function SyncCorpsesNative(list)
 	local f = FrameNumber()
-	if f == corpseSyncF then return end
-	corpseSyncF = f
+	if f == corpseSyncF and corpseSyncSrc == list then return end
+	corpseSyncF, corpseSyncSrc = f, list
 	local n = 0
 	for i = 1, #list do
 		local e = list[i]
@@ -239,45 +331,124 @@ function U.Now() return CurTime() end
 U.meshCache = U.meshCache or {}
 local SNAP_SKIP = { "eyeball", "eye_", "teeth", "tongue", "mouth", "glint", "iris", "cornea" }
 
+local modelMeshCache = {}
+local modelMeshOrder = {}
+local MODEL_MESH_MAX = 64
+
+function U.GetCachedModelMeshes(mdl)
+	if not mdl or mdl == "" then return nil, nil end
+	local entry = modelMeshCache[mdl]
+	if entry ~= nil then
+		if entry == false then return nil, nil end
+		return entry[1], entry[2]
+	end
+	local ok, meshes, binds = pcall(util.GetModelMeshes, mdl, 0, 0)
+	if not ok or not meshes then
+		modelMeshCache[mdl] = false
+		modelMeshOrder[#modelMeshOrder + 1] = mdl
+		if #modelMeshOrder > MODEL_MESH_MAX then
+			local old = table.remove(modelMeshOrder, 1)
+			if old ~= mdl then modelMeshCache[old] = nil end
+		end
+		return nil, nil
+	end
+	modelMeshCache[mdl] = { meshes, binds }
+	modelMeshOrder[#modelMeshOrder + 1] = mdl
+	if #modelMeshOrder > MODEL_MESH_MAX then
+		local old = table.remove(modelMeshOrder, 1)
+		if old ~= mdl then modelMeshCache[old] = nil end
+	end
+	return meshes, binds
+end
+
+function U.ClearModelMeshCache()
+	modelMeshCache = {}
+	modelMeshOrder = {}
+end
+hook.Add("PostCleanupMap", "ghmpb_mdlmeshcache", U.ClearModelMeshCache)
+
 local SNAP_PER_BONE = 240
 local function BuildBoneVerts(mdl)
-	local ok, meshes, binds = pcall(util.GetModelMeshes, mdl, 0, 0)
-	if not ok or not meshes or not binds then return false end
+	local meshes, binds = U.GetCachedModelMeshes(mdl)
+	if not meshes or not binds then return false end
+	local kept, totalVerts = {}, 0
+	for _, m in ipairs(meshes) do
+		local mat = string.lower(m.material or "")
+		local skip = false
+		for _, s in ipairs(SNAP_SKIP) do if string.find(mat, s, 1, true) then skip = true break end end
+		if not skip then
+			local verts = m.verticies
+			if verts and #verts > 0 then
+				kept[#kept + 1] = verts
+				totalVerts = totalVerts + #verts
+			end
+		end
+	end
+	if #kept == 0 then return {} end
+	local globalStride = totalVerts > 8000 and math.max(1, math.floor(totalVerts / 4000)) or 1
+	local matsF, matsI = {}, {}
+	for id, bp in pairs(binds) do
+		if bp.matrix then
+			matsF[id] = bp.matrix
+			matsI[id] = bp.matrix:GetInverse()
+		end
+	end
+	-- Decide bind vs inverse-bind on a small sample (<= 128 verts) to avoid building the full table twice
+	local sumF, sumI, probeN = 0, 0, 0
+	for mi = 1, #kept do
+		if probeN >= 128 then break end
+		local verts = kept[mi]
+		local nv = #verts
+		local pStep = math.max(1, math.floor(nv / 32))
+		for i = 1, nv, pStep do
+			local v = verts[i]
+			if v and v.pos and v.weights then
+				local wb, ww = nil, -1
+				for _, w in ipairs(v.weights) do if w.weight > ww then wb, ww = w.bone, w.weight end end
+				local MF = wb and matsF[wb]
+				local MI = wb and matsI[wb]
+				if MF and MI then
+					sumF = sumF + (MF * v.pos):Length()
+					sumI = sumI + (MI * v.pos):Length()
+					probeN = probeN + 1
+					if probeN >= 128 then break end
+				end
+			end
+		end
+	end
 	local function build(inv)
 		local c, sum, n = {}, 0, 0
-		local mats = {}
-		for id, bp in pairs(binds) do
-			if bp.matrix then mats[id] = inv and bp.matrix:GetInverse() or bp.matrix end
-		end
-		for _, m in ipairs(meshes) do
-			local mat = string.lower(m.material or "")
-			local skip = false
-			for _, s in ipairs(SNAP_SKIP) do if string.find(mat, s, 1, true) then skip = true break end end
-			if not skip then
-				local verts = m.verticies or {}
-				local stride = math.max(1, math.floor(#verts / 6000))
-				for i = 1, #verts, stride do
-					local v = verts[i]
-					local wb, ww = nil, -1
-					for _, w in ipairs(v.weights or {}) do if w.weight > ww then wb, ww = w.bone, w.weight end end
-					local M = wb and mats[wb]
-					if M and v.pos and v.normal then
-						local lp = M * v.pos
-						local ln = (M * (v.pos + v.normal)) - lp
-						ln:Normalize()
-						local list = c[wb]
-						if not list then list = {} c[wb] = list end
-						list[#list + 1] = { lp, ln }
-						sum = sum + lp:Length() n = n + 1
-					end
+		local mats = inv and matsI or matsF
+		for mi = 1, #kept do
+			local verts = kept[mi]
+			local nv = #verts
+			local stride = nv > 4000 and math.max(globalStride, math.floor(nv / 2000)) or globalStride
+			for i = 1, nv, stride do
+				local v = verts[i]
+				local wb, ww = nil, -1
+				for _, w in ipairs(v.weights or {}) do if w.weight > ww then wb, ww = w.bone, w.weight end end
+				local M = wb and mats[wb]
+				if M and v.pos and v.normal then
+					local lp = M * v.pos
+					local ln = (M * (v.pos + v.normal)) - lp
+					ln:Normalize()
+					local list = c[wb]
+					if not list then list = {} c[wb] = list end
+					list[#list + 1] = { lp, ln }
+					sum = sum + lp:Length() n = n + 1
 				end
 			end
 		end
 		return c, n > 0 and sum / n or math.huge
 	end
-	local a, ma = build(false)
-	local b, mb = build(true)
-	local c = (ma <= mb) and a or b
+	local c
+	if probeN > 0 and math.abs(sumF - sumI) > 0.5 * probeN then
+		c = build(sumI < sumF)
+	else
+		local a, ma = build(false)
+		local b, mb = build(true)
+		c = (ma <= mb) and a or b
+	end
 	for bone, list in pairs(c) do
 		if #list > SNAP_PER_BONE then c[bone] = U.Thin(list, SNAP_PER_BONE) end
 	end
@@ -339,9 +510,19 @@ function U.ProcessMeshQueue()
 	if IsValid(ent) and G.Anatomy and G.Anatomy.GetSkeleton then pcall(G.Anatomy.GetSkeleton, ent) end
 end
 hook.Add("OnEntityCreated", "ghmpb_meshq", function(ent)
+	if not IsValid(ent) then return end
+	if ent:IsWeapon() then return end
+	local cls = ent:GetClass()
+	if cls == "class C_BaseFlex" or cls == "viewmodel" or cls == "gmod_hands" then return end
+	local cand = ent:IsNPC() or ent:IsPlayer() or cls == "prop_ragdoll" or cls == "class C_ClientRagdoll"
+		or (ent.IsNextBot and ent:IsNextBot()) or ent.Type == "nextbot"
+		or ent.IsVJBaseSNPC or ent.IsZBaseNPC or ent.IsDrGNextbot
+		or string.sub(cls, 1, 4) == "npc_" or string.sub(cls, 1, 3) == "nb_"
+	if not cand then return end
 	timer.Simple(0.5, function()
 		if not IsValid(ent) then return end
-		if ent:IsNPC() or ent:IsPlayer() or ent.Type == "nextbot" or ent.IsVJBaseSNPC or ent.IsZBaseNPC or ent.IsDrGNextbot then
+		if ent:IsNPC() or ent:IsPlayer() or ent:IsRagdoll() or ent.Type == "nextbot"
+			or (ent.IsNextBot and ent:IsNextBot()) or ent.IsVJBaseSNPC or ent.IsZBaseNPC or ent.IsDrGNextbot then
 			U.QueueMesh(ent)
 		end
 	end)
@@ -613,6 +794,8 @@ local function CorpseFrame()
 	if cf.f == fn and cf.src == list then return cf end
 	cf.f, cf.src = fn, list
 	local n = 0
+	local mnX, mnY, mnZ = huge, huge, huge
+	local mxX, mxY, mxZ = -huge, -huge, -huge
 	for i = 1, #list do
 		local e = list[i]
 		if IsValid(e) then
@@ -622,19 +805,68 @@ local function CorpseFrame()
 			local row = cf[n]
 			if not row then row = {} cf[n] = row end
 			row[1], row[2], row[3], row[4], row[5] = e, c.x, c.y, c.z, r * r
+			local rp = r + 16
+			if c.x - rp < mnX then mnX = c.x - rp end
+			if c.y - rp < mnY then mnY = c.y - rp end
+			if c.z - rp < mnZ then mnZ = c.z - rp end
+			if c.x + rp > mxX then mxX = c.x + rp end
+			if c.y + rp > mxY then mxY = c.y + rp end
+			if c.z + rp > mxZ then mxZ = c.z + rp end
 		end
 	end
 	cf.n = n
+	corpseBoundsSrc = list
+	if n > 0 then
+		corpseMinX, corpseMinY, corpseMinZ = mnX, mnY, mnZ
+		corpseMaxX, corpseMaxY, corpseMaxZ = mxX, mxY, mxZ
+		corpseHasBounds = true
+	else
+		corpseHasBounds = false
+	end
 	return cf
 end
 
-local ctr = {}
+local ctr2 = {}
 function U.TraceCorpses(start, endpos, ignore)
-	if #U.corpses == 0 then return nil end
+	local list = U.corpses
+	local nList = #list
+	if nList == 0 then return nil end
 	local sx, sy, sz = start.x, start.y, start.z
-	local dx, dy, dz = endpos.x - sx, endpos.y - sy, endpos.z - sz
+	local ex, ey, ez = endpos.x, endpos.y, endpos.z
+	if corpseHasBounds and corpseBoundsSrc == list then
+		if (sx < corpseMinX and ex < corpseMinX) or (sx > corpseMaxX and ex > corpseMaxX)
+			or (sy < corpseMinY and ey < corpseMinY) or (sy > corpseMaxY and ey > corpseMaxY)
+			or (sz < corpseMinZ and ez < corpseMinZ) or (sz > corpseMaxZ and ez > corpseMaxZ) then
+			return nil
+		end
+	end
+	local dx, dy, dz = ex - sx, ey - sy, ez - sz
 	local len2 = dx * dx + dy * dy + dz * dz
 	if len2 < 1e-6 then return nil end
+	local N = G.Native
+	if N and (N.v6 or N.Active) and N.CorpseQuery and N.CorpseSync then
+		SyncCorpsesNative(list)
+		local ignoreIdx = -1
+		if ignore ~= nil then
+			for i = 1, nList do if list[i] == ignore then ignoreIdx = i break end end
+		end
+		local hits = N.CorpseQuery(sx, sy, sz, ex, ey, ez, ignoreIdx, corpseCand)
+		if not hits or hits == 0 then return nil end
+		local bestF, best = huge, nil
+		for k = 1, hits do
+			local e = list[corpseCand[k]]
+			if e ~= ignore and IsValid(e) then
+				local hp, hn, fr, bone = RayBoxes(e, sx, sy, sz, dx, dy, dz)
+				if hp and fr < bestF then
+					bestF = fr
+					ctr2.Hit, ctr2.HitPos, ctr2.HitNormal, ctr2.Entity, ctr2.Fraction, ctr2.HitWorld, ctr2.HitSky, ctr2.StartSolid, ctr2.HitBone =
+						true, hp, hn, e, fr, false, false, false, bone
+					best = ctr2
+				end
+			end
+		end
+		return best
+	end
 	local C = CorpseFrame()
 	local bestF, best = huge, nil
 	for i = 1, C.n do
@@ -649,9 +881,9 @@ function U.TraceCorpses(start, endpos, ignore)
 				local hp, hn, fr, bone = RayBoxes(e, sx, sy, sz, dx, dy, dz)
 				if hp and fr < bestF then
 					bestF = fr
-					ctr.Hit, ctr.HitPos, ctr.HitNormal, ctr.Entity, ctr.Fraction, ctr.HitWorld, ctr.HitSky, ctr.StartSolid, ctr.HitBone =
+					ctr2.Hit, ctr2.HitPos, ctr2.HitNormal, ctr2.Entity, ctr2.Fraction, ctr2.HitWorld, ctr2.HitSky, ctr2.StartSolid, ctr2.HitBone =
 						true, hp, hn, e, fr, false, false, false, bone
-					best = ctr
+					best = ctr2
 				end
 			end
 		end
@@ -929,7 +1161,7 @@ end
 --   reflection in 64ths, so 0.07 was 4/64 and 0.094 is 6/64 (1.5x). Thin smears stay see-through, deep pools opaque.
 -- (1.26.12) the same calibration for the 1.26.12 pack (pool look v2 + sharp shine: the sharp reflections and highlights have
 -- their own scale in the shaders, ghmpb_sharpScale - refl stays the dim level of the blurred sky / probe reflection)
-G.SHADER_COMP_PACK = "2.0.1"
+G.SHADER_COMP_PACK = "2.1.0"
 G.SHADER_COMP = { abs = 4.5, hue = 0, dry = 6.0, refl = 0.156, deep = 1.75, redHue = 0, ageMax = 1.5, other = 0.5 }
 local NEUTRAL_COMP = { abs = 1, hue = 0, dry = 1, refl = 1, deep = 1, redHue = 0 }
 function G.ShaderComp()
@@ -1159,19 +1391,24 @@ end
 function U.ShaderColours() return not (G.Lite and G.Lite.on) end
 
 local cone = { f = -1 }
+local coneSec = {}
 function U.ViewCone()
-	local f = FrameNumber()
-	if cone.f == f then return cone end
-	cone.f = f
-	cone.eye = EyePos()
-	cone.fwd = EyeAngles():Forward()
+	local sec = U.IsSecondaryPass()
+	if not sec then
+		local f = FrameNumber()
+		if cone.f == f then return cone end
+		cone.f = f
+	end
+	local dst = sec and coneSec or cone
+	dst.eye = EyePos()
+	dst.fwd = EyeAngles():Forward()
 	local fov = 90
 	local vs = render.GetViewSetup and render.GetViewSetup()
 	if vs and vs.fov then fov = vs.fov end
 	local aspect = ScrW() / math.max(ScrH(), 1)
 	local th = math.tan(math.rad(math.Clamp(fov, 10, 170)) * 0.5)
-	cone.half = math.atan(th * math.sqrt(1 + 1 / (aspect * aspect))) + math.rad(6)
-	return cone
+	dst.half = math.atan(th * math.sqrt(1 + 1 / (aspect * aspect))) + math.rad(6)
+	return dst
 end
 
 function U.InViewPos(p, r)

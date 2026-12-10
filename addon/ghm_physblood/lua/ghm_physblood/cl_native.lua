@@ -62,6 +62,19 @@ end
 N.TRACE_MAX = 1600
 N.TRACE_MS = 3
 
+local function Partner(owner)
+	if not IsValid(owner) then return nil end
+	local R = G.Render
+	local r = R and R.ragOf and R.ragOf[owner]
+	if r ~= owner and IsValid(r) then return r end
+	if not owner:IsRagdoll() and owner.GetNW2Entity then
+		local er = owner:GetNW2Entity("endo_rag")
+		if IsValid(er) and er ~= owner then return er end
+	end
+	return nil
+end
+local passTr = { Hit = false }
+
 local shim = { pos = Vector(), vel = Vector() }
 local segBuf = {}
 function N.Step(dt)
@@ -95,11 +108,16 @@ function N.Step(dt)
 		local oi = seg[i + 7]
 		ownerEnt = oi >= 0 and Entity(oi) or nil
 		ownerOk = seg[i + 8] >= seg[i + 9]
-		flt[nBase + 1] = (not ownerOk and IsValid(ownerEnt)) and ownerEnt or nil
+		local inGrace = not ownerOk and IsValid(ownerEnt)
+		local partner = inGrace and Partner(ownerEnt) or nil
+		flt[nBase + 1] = inGrace and ownerEnt or nil
+		flt[nBase + 2] = partner
 		traceData.start = a
 		traceData.endpos = b
 		local tr = util.TraceLine(traceData)
-		local ct = G.U.TraceCorpses(a, tr.Hit and tr.HitPos or b, (not ownerOk) and ownerEnt or nil)
+		-- Mirror cl_particles.lua: pass through body/ragdoll hull when starting inside a non-world entity early in flight
+		if tr.StartSolid and not tr.HitWorld and IsValid(tr.Entity) and seg[i + 8] < 0.25 then tr = passTr end
+		local ct = G.U.TraceCorpses(a, tr.Hit and tr.HitPos or b, inGrace and (partner or ownerEnt) or nil)
 		if ct then tr = ct end
 		if tr.Hit then
 			local vx, vy, vz, r, spin, stretch, oxy, btype, _, flags = mod.Hit(id)

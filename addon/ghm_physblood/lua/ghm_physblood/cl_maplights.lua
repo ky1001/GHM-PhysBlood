@@ -10,8 +10,15 @@ M.CELL = 512
 M.REACH = 2048
 local EMIT_POINT, EMIT_SPOT = 1, 2
 
-local function ReadLights()
+local LIGHT_BUDGET = 0.0012
+
+local function CellKey(x, y, z)
+	return ((x + 512) * 1024 + (y + 512)) * 1024 + (z + 512)
+end
+
+local function ReadLightsCo()
 	local list = {}
+	local cells = {}
 	local ok, err = pcall(function()
 		local f = file.Open("maps/" .. game.GetMap() .. ".bsp", "rb", "GAME")
 		if not f then return end
@@ -26,7 +33,8 @@ local function ReadLights()
 			local size = ver >= 1 and 100 or 88
 			local n = math.min(math.floor(len / size), 8192)
 			f:Seek(ofs)
-			for _ = 1, n do
+			local t0 = SysTime()
+			for idx = 1, n do
 				local ox, oy, oz = f:ReadFloat(), f:ReadFloat(), f:ReadFloat()
 				local ix, iy, iz = f:ReadFloat(), f:ReadFloat(), f:ReadFloat()
 				local nx, ny, nz = f:ReadFloat(), f:ReadFloat(), f:ReadFloat()
@@ -38,32 +46,64 @@ local function ReadLights()
 				local ca, la, qa = f:ReadFloat(), f:ReadFloat(), f:ReadFloat()
 				f:Skip(12)
 				if (typ == EMIT_POINT or typ == EMIT_SPOT) and ix and ix + iy + iz > 0 then
-					list[#list + 1] = { pos = Vector(ox, oy, oz), col = Vector(ix, iy, iz), type = typ, dir = Vector(nx, ny, nz),
+					local l = { pos = Vector(ox, oy, oz), col = Vector(ix, iy, iz), type = typ, dir = Vector(nx, ny, nz),
 						stop = stop or 0, stop2 = stop2 or 0, expo = expo or 0, radius = radius or 0, ca = ca or 0, la = la or 0, qa = qa or 0,
 						world = true, id = #list + 1 }
+					list[#list + 1] = l
+					local k = CellKey(math.floor(ox / M.CELL), math.floor(oy / M.CELL), math.floor(oz / M.CELL))
+					local c = cells[k]
+					if not c then c = {} cells[k] = c end
+					c[#c + 1] = l
+				end
+				if idx % 128 == 0 and SysTime() - t0 > LIGHT_BUDGET then
+					coroutine.yield()
+					t0 = SysTime()
 				end
 			end
 		end
 		f:Close()
 	end)
 	if not ok then G.DiagCount("lights: the map's light lump could not be read") G.Diag.lastError = tostring(err) end
-	return list
+	M.world = list
+	M.cells = cells
+	M.stats.world = #list
+	M.loading = nil
+	M.co = nil
+end
+
+if M.cellKeyVer ~= 2 then
+	M.cellKeyVer = 2
+	M.world = nil
+	M.cells = {}
+	M.loading = nil
+	M.co = nil
 end
 
 function M.World()
 	if M.world then return M.world end
-	M.world = ReadLights()
-	M.cells = {}
-	for _, l in ipairs(M.world) do
-		local k = math.floor(l.pos.x / M.CELL) .. "," .. math.floor(l.pos.y / M.CELL) .. "," .. math.floor(l.pos.z / M.CELL)
-		local c = M.cells[k]
-		if not c then c = {} M.cells[k] = c end
-		c[#c + 1] = l
+	if not M.loading then
+		M.loading = true
+		M.co = coroutine.create(ReadLightsCo)
+		hook.Add("Think", "ghmpb_maplights_load", function()
+			if not M.co or coroutine.status(M.co) == "dead" then
+				hook.Remove("Think", "ghmpb_maplights_load")
+				M.loading = nil
+				M.co = nil
+				return
+			end
+			local ok, err = coroutine.resume(M.co)
+			if not ok then
+				M.world = M.world or {}
+				M.loading = nil
+				M.co = nil
+				hook.Remove("Think", "ghmpb_maplights_load")
+				G.Diag.lastError = tostring(err)
+			end
+		end)
 	end
-	M.stats.world = #M.world
-	return M.world
+	return M.world or {}
 end
-hook.Add("InitPostEntity", "ghmpb_maplights", function() M.world = nil M.vis = {} end)
+hook.Add("InitPostEntity", "ghmpb_maplights", function() M.world = nil M.cells = {} M.vis = {} M.loading = nil M.co = nil hook.Remove("Think", "ghmpb_maplights_load") end)
 
 function M.Radiance(l, pos)
 	local d = pos - l.pos
@@ -137,7 +177,7 @@ function M.Pick(pos, n, keyBase)
 	for x = cx - r, cx + r do
 		for y = cy - r, cy + r do
 			for z = cz - 1, cz + 1 do
-				local c = M.cells[x .. "," .. y .. "," .. z]
+				local c = M.cells[CellKey(x, y, z)]
 				if c then
 					for _, l in ipairs(c) do
 						local d2 = pos:DistToSqr(l.pos)

@@ -51,14 +51,20 @@ function P.ThinPrio()
 	thinPF, thinPV = f, math.min(math.max(math.min(1 + 0.6 * over + 1.2 * full, 2.5), P.thinK), 4)
 	return thinPV
 end
-P.LAND_MS = 2.5
-local function UpdateThinK(dt)
-	local N = G.Native
-	local want = N and N.want
-	if not want or want <= 0 or dt <= 0 then P.thinK = 1 return end
-	local r = math.max(P.rate * dt / (0.45 * want), (N.landMs or 0) / P.LAND_MS)
-	r = math.Clamp(r, 0.5, 2)
-	P.thinK = math.Clamp(P.thinK * r ^ 0.25, 1, 6)
+P.LAND_MS = 1.8
+local function UpdateThinK(dt, want, landMs, queueLoad, landCount)
+	if dt <= 0 then P.thinK = 1 return end
+	if want == nil then
+		local N = G.Native
+		want = N and N.want
+		landMs = N and N.landMs or 0
+	end
+	if not want or want <= 0 then P.thinK = 1 return end
+	local govP = G.Gov and (G.Gov.p or 0) or 0
+	local landLoad = landCount and (landCount / 18) or 0
+	local r = math.max(P.rate * dt / (0.45 * want), (landMs or 0) / P.LAND_MS, queueLoad or 0, landLoad, govP * 2.2)
+	r = math.Clamp(r, 0.5, 2.2)
+	P.thinK = math.Clamp(P.thinK * r ^ 0.30, 1, 6)
 end
 P.UpdateThinK = UpdateThinK
 
@@ -75,9 +81,9 @@ function P.Spawn(o)
 	end
 	if o.pos and o.vel and P.FarOK(o.pos) then return P.SpawnFar(o) end
 	local cap = G.Gov and G.Gov.DropCap(G.cv.maxdrops:GetInt()) or G.cv.maxdrops:GetInt()
-	-- (1.26.6) hit spatter (prio) may go past the limit: bleeding bodies that keep the droplet count at the limit left
-	-- gunshots without any spatter
-	if o.prio then cap = cap * 1.6 + 300 end
+	local govP = G.Gov and (G.Gov.p or 0) or 0
+	-- (1.26.6 / 2.1.3) hit spatter (prio) may go past the limit when FPS holds, tightening smoothly under pressure
+	if o.prio then cap = govP > 0.5 and (cap * 1.15 + 60) or (cap * 1.6 + 300) end
 	if P.Count() >= cap then return end
 	if not o.broke and P.Thin() > 1.3 then o.broke = true end
 	if G.Native and G.Native.Available() and G.cv.native:GetBool() then
@@ -155,13 +161,16 @@ end
 
 function P.Drips(pos, vel, volume, owner, oxy, btype)
 	local remaining = math.min(volume, 1500)
+	local th = P.Thin()
+	local maxDrops = math.max(1, math.floor(6 / th + 0.5))
 	local guard = 0
-	while remaining > 2 and guard < 12 do
+	while remaining > 2 and guard < maxDrops do
 		guard = guard + 1
-		local v = math.min(remaining, G.Forensic and G.Forensic.Volume(G.Forensic.Diameter("drip")) or U.RandRange(28, 60))
+		local baseV = G.Forensic and G.Forensic.Volume(G.Forensic.Diameter("drip")) or U.RandRange(28, 60)
+		local v = (guard == maxDrops) and math.min(remaining, baseV * 2.5) or math.min(remaining, baseV * math.max(th, 1))
 		remaining = remaining - v
 		P.Spawn({ pos = pos + VectorRand() * 0.3, vel = vel + VectorRand() * 3, r = radiusFromVol(v), owner = owner,
-			oxy = oxy, btype = btype, stretch = 1.6, spin = 0, ownerGrace = 0.12 })
+			oxy = oxy, btype = btype, stretch = 1.6, spin = 0, ownerGrace = 0.2 })
 	end
 end
 
@@ -224,7 +233,29 @@ function P.Hang(pos, vel, volume, ent, oxy, btype)
 		end
 	end
 	if not site then
-		if #P.hang >= HANG_MAX then return P.Drips(pos, vel, volume, ent, oxy, btype) end
+		if #P.hang >= HANG_MAX then
+			-- Merge into the nearest existing hang site on the same entity (within 12 u) instead of exploding into 12 micro-drops
+			local best, bd2 = nil, 144
+			for _, s in ipairs(P.hang) do
+				if s.ent == ent then
+					local w = siteWorld(s)
+					if w then
+						local d2 = w:DistToSqr(pos)
+						if d2 < bd2 then best, bd2 = s, d2 end
+					end
+				end
+			end
+			if best then
+				site = best
+			else
+				local v = math.min(volume, 220)
+				P.Spawn({ pos = pos, vel = (vel or vector_origin) + Vector(0, 0, -6), r = radiusFromVol(v), owner = ent,
+					oxy = oxy, btype = btype, stretch = 1.6, spin = 0, ownerGrace = 0.2 })
+				return
+			end
+		end
+	end
+	if not site then
 		local Fo = G.Forensic
 		site = { vol = 0, t0 = now, lastIn = now, rate = 0, oxy = oxy or 0.75, btype = btype or 0,
 			vcrit = (Fo and Fo.Volume(Fo.Diameter("drip")) or 52) * (ent and 1 or U.RandRange(0.8, 1.35)), phase = math.random() * 6.28 }
@@ -344,6 +375,8 @@ local childBudget = 0
 
 local pending = {}
 local function Child(o)
+	local govP = G.Gov and (G.Gov.p or 0) or 0
+	if govP > 0.55 or P.rate > 450 then return end
 	if childBudget <= 0 or P.Count() + #pending >= G.cv.maxdrops:GetInt() * 0.92 then return end
 	childBudget = childBudget - 1
 	pending[#pending + 1] = o
@@ -352,15 +385,17 @@ local function FlushChildren()
 	for k = 1, #pending do P.Spawn(pending[k]) pending[k] = nil end
 end
 
--- (1.26.8) landings a frame: past a number of them (a magazine dump: hundreds) a landing drop leaves its main stain
--- only - no tail, satellites, splash ring or bounced drops (up to 12 impacts and children a landing before)
+-- (1.26.8 / 2.1.3) landings a frame: past a number of them a landing drop leaves its main stain only - no tail,
+-- satellites, splash ring or bounced drops (tightens smoothly under governor pressure)
 local landF, landN = -1, 0
 local function LandingExtras()
 	local f = FrameNumber()
 	if f ~= landF then landF, landN = f, 0 end
 	landN = landN + 1
+	local govP = G.Gov and (G.Gov.p or 0) or 0
+	if govP > 0.6 then return landN <= 6 end
 	local detail = G.Gov and G.Gov.Detail and G.Gov.Detail() or 1
-	return landN <= 12 + 48 * detail
+	return landN <= 8 + 32 * detail
 end
 P.LandingExtras = LandingExtras
 -- (1.26.8, third pass) a landing in plain numbers, Vectors made only for what is handed on (the stains' position and
@@ -582,9 +617,14 @@ local FAR_DT = 1 / 60
 local farFilter = {}
 -- (1.26.8) the other form of a drop's body for its grace time: the ragdoll an NPC turned into (or nothing)
 local function Partner(owner)
+	if not IsValid(owner) then return nil end
 	local R = G.Render
 	local r = R and R.ragOf and R.ragOf[owner]
 	if r ~= owner and IsValid(r) then return r end
+	if not owner:IsRagdoll() and owner.GetNW2Entity then
+		local er = owner:GetNW2Entity("endo_rag")
+		if IsValid(er) and er ~= owner then return er end
+	end
 	return nil
 end
 local passTr = { Hit = false }
@@ -719,26 +759,38 @@ local function BaseFilter()
 	if lp.GetHands then add(lp:GetHands()) end
 end
 
+local newDrops = {}
+
 function P.Step(dt)
 	if dt <= 0 then return end
 	P.rate = P.rate + (spawnsNow / dt - P.rate) * math.min(dt, 1)
 	spawnsNow = 0
 	childBudget = math.floor(48 / P.Thin())
+	local nat = G.Native and G.Native.Available() and G.cv.native:GetBool()
+	if not nat and #list == 0 and #P.hang == 0 and #P.far == 0 and #P.landing == 0 then
+		if #pending > 0 then FlushChildren() end
+		if P.thinK > 1 then UpdateThinK(dt, traceWant, 0, 0) end
+		return
+	end
 	if #P.hang > 0 then P.UpdateHang(dt) end
 	if #P.far > 0 or #P.landing > 0 then P.UpdateFar() end
-	if G.Native and G.Native.Available() and G.cv.native:GetBool() then
+	if nat then
 		G.Native.Step(dt)
 		FlushChildren()
 		UpdateThinK(dt)
 		return
 	end
-	P.thinK = 1
+	local n = #list
+	if n == 0 then
+		if #pending > 0 then FlushChildren() end
+		if P.thinK > 1 then UpdateThinK(dt, traceWant, 0, 0) end
+		return
+	end
 	local gz = -(GetConVarNumber("sv_gravity") or 600) * dt
 	local MM = G.MM_TO_UNITS
 	local exp, sqrt = math.exp, math.sqrt
 	local stretchK, spinK = exp(-dt / 0.09), exp(-dt * 0.8)
 	BaseFilter()
-	local n = #list
 	-- (1.26.8) the traces: a share of the drops each frame, in turn (the window moves on every frame, so every drop is
 	-- traced at least every few frames - 1.26.7 traced the first 900 in the list and the newest drops of a magazine dump
 	-- went untraced, flew on and landed late), as many as fit into the trace time (about 2 ms, less with less detail:
@@ -747,9 +799,9 @@ function P.Step(dt)
 	local B = math.min(n, want)
 	local start = n > 0 and (traceRot % n) or 0
 	traceRot = traceRot + B
-	local tTr, nTr, nTimed = 0, 0, 0
+	local tTr, nTr, nTimed, landTime, nLanded = 0, 0, 0, 0, 0
 	local i = 1
-	local newDrops = {}
+	local nNew = 0
 	while i <= n do
 		local p = list[i]
 		local age = p.age + dt
@@ -777,7 +829,8 @@ function P.Step(dt)
 						local share = left * U.RandRange(0.25, 0.5)
 						left = left - share
 						local j = sp * 0.08
-						newDrops[#newDrops + 1] = { pos = Vector(p.x, p.y, p.z),
+						nNew = nNew + 1
+						newDrops[nNew] = { pos = Vector(p.x, p.y, p.z),
 							vel = Vector(vx + (math.random() * 2 - 1) * j, vy + (math.random() * 2 - 1) * j, vz + (math.random() * 2 - 1) * j),
 							r = radiusFromVol(share), owner = p.owner, oxy = p.oxy, btype = p.btype, broke = true, stretch = 1.8,
 							spin = p.spin + U.RandRange(-60, 60), ownerGrace = math.max(0, p.ownerGrace - age), flags = p.flags }
@@ -798,21 +851,25 @@ function P.Step(dt)
 				traceData.start = trA
 				traceData.endpos = trB
 				local inGrace = age < p.ownerGrace and IsValid(p.owner)
+				local partner = inGrace and Partner(p.owner) or nil
 				flt[nBase + 1] = inGrace and p.owner or nil
-				flt[nBase + 2] = inGrace and Partner(p.owner) or nil
+				flt[nBase + 2] = partner
 				local tr = util.TraceLine(traceData)
 				-- (1.26.8) a drop thrown from inside a body that is not the world (the ragdoll an NPC just turned into,
 				-- there before PhysBlood knows it is that NPC's): it passes through instead of vanishing
 				if tr.StartSolid and not tr.HitWorld and IsValid(tr.Entity) and age < 0.25 then tr = passTr end
-				local ct = U.TraceCorpses(trA, tr.Hit and tr.HitPos or trB, age < p.ownerGrace and p.owner or nil)
+				local ct = U.TraceCorpses(trA, tr.Hit and tr.HitPos or trB, inGrace and (partner or p.owner) or nil)
 				if ct then tr = ct end
 				-- the time of the traces alone (the landings have their own limits: LandingExtras)
 				if timed then tTr, nTimed = tTr + (SysTime() - t0), nTimed + 1 end
 				nTr = nTr + 1
 				if tr.Hit then
 					if not tr.HitSky and not tr.StartSolid then
+						local lt0 = SysTime()
 						p.vel = Vector(vx, vy, vz)
 						P.Land(p, tr)
+						landTime = landTime + (SysTime() - lt0)
+						nLanded = nLanded + 1
 					end
 					dead = true
 				else
@@ -841,12 +898,16 @@ function P.Step(dt)
 		traceCost = traceCost * 0.8 + per * 0.2
 	end
 	local detail = G.Gov and G.Gov.Detail and G.Gov.Detail() or 1
-	local ms = (G.Gov and G.Gov.TraceMs and G.Gov.TraceMs() or 3) * (0.45 + 0.55 * detail) * 0.75
-	traceWant = math.Clamp(ms / 1000 / math.max(traceCost, 1e-6), 150, TRACE_BUDGET)
+	local govP = G.Gov and (G.Gov.p or 0) or 0
+	local ms = (G.Gov and G.Gov.TraceMs and G.Gov.TraceMs() or 2.5) * (0.45 + 0.55 * detail) * 0.75
+	local maxWant = math.max(90, math.floor(TRACE_BUDGET * (1 - 0.55 * govP)))
+	traceWant = math.Clamp(ms / 1000 / math.max(traceCost, 1e-6), 60, maxWant)
 	P.traceStats = P.traceStats or {}
 	P.traceStats.traced, P.traceStats.want, P.traceStats.cost = nTr, traceWant, traceCost
-	for _, o in ipairs(newDrops) do P.Spawn(o) end
+	for k = 1, nNew do P.Spawn(newDrops[k]) newDrops[k] = nil end
 	FlushChildren()
+	local qLoad = (nTr >= want * 0.85 and #list > want) and (#list / math.max(want, 1)) or 0
+	UpdateThinK(dt, traceWant, landTime * 1000, qLoad, nLanded)
 end
 
 local dropMat, dropMat2, dropMatRun
@@ -854,6 +915,7 @@ local BX, BY, BZ, BVX, BVY, BVZ, BR, BS, BT, BO = {}, {}, {}, {}, {}, {}, {}, {}
 local BK = {}   -- (1.26.6) true: a drop lying on a surface (rivulet heads): drawn with the light of that surface
 local BD, B3, I3 = {}, {}, {}   -- (1.26.8) distance (squared) to the eye; true: drawn as a 3D mesh; the list of those
 local RINGS = 32
+local ringCnt = {}
 local vpos = Vector()
 local MAX_DRAW = 7000
 
@@ -960,58 +1022,63 @@ function P.Draw()
 	local V3 = G.VAT
 	if V3 and V3.DrawDrops3D and V3.Drops3DBudget and V3.DropsReady and V3.DropsReady() then
 		local budget = V3.Drops3DBudget()
-		local lim2 = (V3.Drops3DDist and V3.Drops3DDist() or V3.DROP3D_DIST or 900) ^ 2
-		-- the nearest within the limit: count them in rings of distance, take whole rings while they fit, then the rest
-		-- of the next ring up to the budget
-		local cnt = {}
-		for r = 0, RINGS do cnt[r] = 0 end
-		local inside = 0
-		for k = 1, n do
-			local d2 = BD[k]
-			if d2 < lim2 then
-				local r = math.floor(math.sqrt(d2 / lim2) * RINGS)
-				cnt[r] = cnt[r] + 1
-				inside = inside + 1
-			end
-		end
-		local cut, acc = -1, 0
-		if inside <= budget then cut = RINGS
+		if budget <= 0 then
+			P.drawn3d = 0
 		else
-			for r = 0, RINGS do
-				if acc + cnt[r] > budget then break end
-				acc = acc + cnt[r]
-				cut = r
-			end
-		end
-		local n3, extra = 0, budget - acc
-		for k = 1, n do
-			local d2 = BD[k]
-			if d2 < lim2 then
-				local r = math.floor(math.sqrt(d2 / lim2) * RINGS)
-				local take = r <= cut
-				if not take and r == cut + 1 and extra > 0 then take = true extra = extra - 1 end
-				if take and n3 < budget then
-					n3 = n3 + 1
-					I3[n3] = k
-					B3[k] = true
+			local lim2 = (V3.Drops3DDist and V3.Drops3DDist() or V3.DROP3D_DIST or 900) ^ 2
+			-- the nearest within the limit: count them in rings of distance, take whole rings while they fit, then the rest
+			-- of the next ring up to the budget
+			local cnt = ringCnt
+			table.Empty(cnt)
+			for r = 0, RINGS do cnt[r] = 0 end
+			local inside = 0
+			for k = 1, n do
+				local d2 = BD[k]
+				if d2 < lim2 then
+					local r = math.floor(math.sqrt(d2 / lim2) * RINGS)
+					cnt[r] = cnt[r] + 1
+					inside = inside + 1
 				end
 			end
-		end
-		local function Uncount(k, sign)
-			if BK[k] then
-				if (BT[k] or 0) == 0 then cSR = cSR + sign else cSO = cSO + sign end
-			elseif (BT[k] or 0) == 0 then cAR = cAR + sign else cAO = cAO + sign end
-		end
-		if n3 > 0 then
-			for c = 1, n3 do Uncount(I3[c], -1) end
-			if not V3.DrawDrops3D(n3, BX, BY, BZ, BVX, BVY, BVZ, BR, BS, BT, BO, trailK, I3) then
-				-- not drawn as meshes after all: back into the batch
-				for c = 1, n3 do Uncount(I3[c], 1) B3[I3[c]] = false end
-				n3 = 0
+			local cut, acc = -1, 0
+			if inside <= budget then cut = RINGS
+			else
+				for r = 0, RINGS do
+					if acc + cnt[r] > budget then break end
+					acc = acc + cnt[r]
+					cut = r
+				end
 			end
+			local n3, extra = 0, budget - acc
+			for k = 1, n do
+				local d2 = BD[k]
+				if d2 < lim2 then
+					local r = math.floor(math.sqrt(d2 / lim2) * RINGS)
+					local take = r <= cut
+					if not take and r == cut + 1 and extra > 0 then take = true extra = extra - 1 end
+					if take and n3 < budget then
+						n3 = n3 + 1
+						I3[n3] = k
+						B3[k] = true
+					end
+				end
+			end
+			local function Uncount(k, sign)
+				if BK[k] then
+					if (BT[k] or 0) == 0 then cSR = cSR + sign else cSO = cSO + sign end
+				elseif (BT[k] or 0) == 0 then cAR = cAR + sign else cAO = cAO + sign end
+			end
+			if n3 > 0 then
+				for c = 1, n3 do Uncount(I3[c], -1) end
+				if not V3.DrawDrops3D(n3, BX, BY, BZ, BVX, BVY, BVZ, BR, BS, BT, BO, trailK, I3) then
+					-- not drawn as meshes after all: back into the batch
+					for c = 1, n3 do Uncount(I3[c], 1) B3[I3[c]] = false end
+					n3 = 0
+				end
+			end
+			P.drawn3d = n3
+			if n3 >= n then P.drawn = n return end
 		end
-		P.drawn3d = n3
-		if n3 >= n then P.drawn = n return end
 	end
 	-- (1.26.6) the rivulet heads with the light of the surface they lie on
 	local runMat

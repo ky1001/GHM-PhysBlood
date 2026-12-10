@@ -335,9 +335,10 @@ local BLAST_AMT = { npc_grenade_frag = 125, grenade_ar2 = 100, rpg_missile = 150
 local EXPLOSIVE_MDL = { "explosive", "gascan", "propane", "props_phx/ww2bomb", "props_phx/mk-82", "props_phx/torpedo",
 	"props_phx/amraam", "props_phx/misc/flakshell" }
 hook.Add("OnEntityCreated", "ghmpb_elements", function(e)
-	timer.Simple(0, function()
-		if IsValid(e) and TRACK[e:GetClass()] then tracked[e] = TRACK[e:GetClass()] end
-	end)
+	if not IsValid(e) then return end
+	local kind = TRACK[e:GetClass()]
+	if not kind then return end
+	tracked[e] = kind
 end)
 hook.Add("PreCleanupMap", "ghmpb_elements", function() EL.cleaning = true end)
 hook.Add("PostCleanupMap", "ghmpb_elements", function() EL.cleaning = nil end)
@@ -429,24 +430,50 @@ local ZAP = { "ambient/energy/zap", "ambient/energy/spark", "ambient/energy/news
 	"ambient/energy/weld", "npc/roller/mine/rmine_shockvehicle", "npc/roller/mine/rmine_taunt", "weapons/stunstick/stunstick_fleshhit" }
 hook.Add("EntityEmitSound", "ghmpb_elements", function(data)
 	if EL.zapping or not On() or not data or not data.SoundName then return end
-	local snd = string.lower(data.SoundName)
+	local raw = data.SoundName
+	if #raw < 5 then return end
+	local lvl = data.SoundLevel or 140
+	local b1 = string.byte(raw, 1)
+	local off = (b1 < 65 or b1 == 94 or b1 == 126) and 2 or 1
+	local c1 = string.byte(raw, off)
+	if c1 and (c1 < 65 or c1 == 94 or c1 == 126) then
+		off = off + 1
+		c1 = string.byte(raw, off)
+	end
+	if not c1 then return end
+	local maybeExplo = lvl >= 100 and (string.find(raw, "xplo", 1, true) ~= nil or string.find(raw, "XPLO", 1, true) ~= nil)
+	local maybeThump = string.find(raw, "hump", 1, true) ~= nil or string.find(raw, "HUMP", 1, true) ~= nil
+	local maybeZap = false
+	if c1 == 97 or c1 == 65 then
+		local c9 = string.byte(raw, off + 8)
+		maybeZap = (c9 == 101 or c9 == 69 or c9 == 108 or c9 == 76)
+	elseif c1 == 119 or c1 == 87 then
+		local c9 = string.byte(raw, off + 8)
+		maybeZap = (c9 == 115 or c9 == 83 or c9 == 112 or c9 == 80)
+	elseif c1 == 110 or c1 == 78 then
+		local c5 = string.byte(raw, off + 4)
+		maybeZap = (c5 == 114 or c5 == 82)
+	end
+	if not maybeExplo and not maybeThump and not maybeZap then return end
 	local pos = data.Pos or (IsValid(data.Entity) and data.Entity:GetPos())
 	if not pos then return end
-	if string.find(snd, "thumper", 1, true) and (string.find(snd, "hit", 1, true) or string.find(snd, "thump", 1, true)) then
+	local snd = string.lower(raw)
+	if maybeThump and string.find(snd, "thumper", 1, true) and (string.find(snd, "hit", 1, true) or string.find(snd, "thump", 1, true)) then
 		EL.Send(K.WAVE, pos, 600, 0.5, 0.5)
 		EL.Send(K.DUST, pos, 220, 0.25, 0)
 		return
 	end
-	for _, z in ipairs(ZAP) do
-		if string.find(snd, z, 1, true) then
-			local g = Ground(pos, 96)
-			if g then timer.Simple(0, function() EL.Discharge(g, 0.7, IsValid(data.Entity) and data.Entity or nil) end) end
-			return
+	if maybeZap then
+		for _, z in ipairs(ZAP) do
+			if string.find(snd, z, 1, true) then
+				local g = Ground(pos, 96)
+				if g then timer.Simple(0, function() EL.Discharge(g, 0.7, IsValid(data.Entity) and data.Entity or nil) end) end
+				return
+			end
 		end
 	end
-	if (string.find(snd, "explode", 1, true) or string.find(snd, "explosion", 1, true)) and not string.find(snd, "loop", 1, true)
-		and not string.find(snd, "physcannon", 1, true) and not string.find(snd, "energy", 1, true) and not string.find(snd, "distant", 1, true)
-		and (data.SoundLevel or 140) >= 100 then
+	if maybeExplo and (string.find(snd, "explode", 1, true) or string.find(snd, "explosion", 1, true)) and not string.find(snd, "loop", 1, true)
+		and not string.find(snd, "physcannon", 1, true) and not string.find(snd, "energy", 1, true) and not string.find(snd, "distant", 1, true) then
 		local e = data.Entity
 		if IsValid(e) and (e:GetClass() == "ambient_generic" or e:GetClass() == "env_soundscape") then return end
 		local p = Vector(pos)

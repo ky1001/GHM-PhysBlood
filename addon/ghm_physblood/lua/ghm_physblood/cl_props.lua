@@ -19,8 +19,16 @@ function PR.IsProp(e)
 	if e:IsVehicle() or e.IsGlideVehicle or e.LVS or e.IsSimfphyscar then return false end
 	if e:IsWeapon() and IsValid(e:GetOwner()) then return false end
 	if e:GetMoveType() ~= MOVETYPE_VPHYSICS then return false end
-	local c = e:GetClass()
-	if string.find(c, "wheel", 1, true) then return false end
+	if (e:BoundingRadius() or 0) < 4.5 then return false end
+	local c = string.lower(e:GetClass() or "")
+	if c == "gmod_hands"
+		or string.find(c, "wheel", 1, true)
+		or string.find(c, "arc9_proj", 1, true)
+		or string.find(c, "shell", 1, true)
+		or string.find(c, "casing", 1, true)
+		or string.find(c, "viewmodel", 1, true) then
+		return false
+	end
 	local mdl = e:GetModel()
 	if not mdl or mdl == "" or string.sub(mdl, 1, 1) == "*" then return false end
 	return true
@@ -373,6 +381,18 @@ function PR.Update()
 	local now = CurTime()
 	if now < (PR.next or 0) then return end
 	PR.next = now + TICK * (G.Gov and G.Gov.TickMul() or 1)
+	local hasWetProp = false
+	for e, st in pairs(PR.state) do
+		if not IsValid(e) then
+			PR.state[e] = nil
+		elseif (st.wet or 0) > 4 or #st.pend > 0 then
+			hasWetProp = true
+		end
+	end
+	if not hasWetProp and G.HasAnyBlood and not G.HasAnyBlood() then
+		if #cands > 0 then cands = {} PR.stats.props = 0 end
+		return
+	end
 	C.Grid(now)
 	for _, e in ipairs(Candidates(now)) do
 		if IsValid(e) then

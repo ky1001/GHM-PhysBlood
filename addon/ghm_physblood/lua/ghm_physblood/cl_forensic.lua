@@ -183,13 +183,13 @@ end
 
 local mistTrace = { mask = MASK_SHOT }
 local mistFlt = {}
-function F.MistDeposit(pos, dir, cone, vol, reach, owner, oxy, btype, expirated)
+function F.MistDeposit(pos, dir, cone, vol, reach, owner, oxy, btype, expirated, flt)
 	if vol <= 0 then return end
 	local th = G.Particles and G.Particles.Thin and G.Particles.Thin() or 1
 	local rays = math.max(3, math.floor(7 / th + 0.5))
 	local hits = {}
 	local wsum = 0
-	mistTrace.filter = F.PlumeFilter and F.PlumeFilter(owner, pos, mistFlt) or F.BodyFilter(owner)   -- (1.26.8)
+	mistTrace.filter = flt or (F.PlumeFilter and F.PlumeFilter(owner, pos, mistFlt) or F.BodyFilter(owner))   -- (1.26.8)
 	for i = 1, rays do
 		local d = i == 1 and dir or U.ConeDir(dir, cone)
 		mistTrace.start = pos
@@ -225,7 +225,7 @@ function F.MistDeposit(pos, dir, cone, vol, reach, owner, oxy, btype, expirated)
 	end
 end
 
-function F.DirectConeMist(pos, dir, coneDeg, reach, count, intensity, owner, oxy, btype, gun, set)
+function F.DirectConeMist(pos, dir, coneDeg, reach, count, intensity, owner, oxy, btype, gun, set, flt)
 	if not G.Surfaces or not G.Surfaces.Impact or count <= 0 or intensity <= 0.01 then return end
 	local sz, _, spread, amt = cvs()
 	-- (1.26.7) gunshots with Crisis Response splats: the splats are the spray, the cone throws a third of its drops,
@@ -237,7 +237,7 @@ function F.DirectConeMist(pos, dir, coneDeg, reach, count, intensity, owner, oxy
 	end
 	local th = G.Particles and G.Particles.Thin and G.Particles.Thin() or 1
 	local nRays = math.max(2, math.floor(count * math.min(amt, 1.8) / math.sqrt(th) + 0.5))
-	mistTrace.filter = F.PlumeFilter and F.PlumeFilter(owner, pos, mistFlt) or F.BodyFilter(owner)   -- (1.26.8)
+	mistTrace.filter = flt or (F.PlumeFilter and F.PlumeFilter(owner, pos, mistFlt) or F.BodyFilter(owner))   -- (1.26.8)
 	local coneRad = math.rad(coneDeg * spread)
 	for i = 1, nRays do
 		local d = U.ConeDir(dir, coneRad)
@@ -654,15 +654,38 @@ function F.ForensicSmall(R, vol, extra)
 	return math.Clamp(R * 0.32, 0.12, 0.45), vol * 0.05, e
 end
 
-local function WeaponNames(attacker)
-	if not IsValid(attacker) or not attacker.GetActiveWeapon then return nil end
-	local ok, w = pcall(attacker.GetActiveWeapon, attacker)
-	if not ok or not IsValid(w) then return nil end
-	local name = ""
-	local at = w.GetPrimaryAmmoType and w:GetPrimaryAmmoType()
-	if at and at >= 0 and game.GetAmmoName then name = game.GetAmmoName(at) or "" end
-	if name == "" and istable(w.Primary) and isstring(w.Primary.Ammo) then name = w.Primary.Ammo end
-	return string.lower(name), string.lower(w:GetClass() or "")
+local wepClsCache = {}
+local function MatchAmmoClass(s)
+	if not s or s == "" then return nil end
+	local low = string.lower(s)
+	for i = 1, #AMMO_CLASS do
+		local m = AMMO_CLASS[i]
+		if string.find(low, m[1], 1, true) then return m[2] end
+	end
+	return nil
+end
+local function WeaponClass(attacker)
+	if not IsValid(attacker) or not isfunction(attacker.GetActiveWeapon) then return nil end
+	local w = attacker:GetActiveWeapon()
+	if not IsValid(w) then return nil end
+	local wClass = w:GetClass() or ""
+	local at = w.GetPrimaryAmmoType and w:GetPrimaryAmmoType() or -1
+	local subKey = at
+	if at < 0 and istable(w.Primary) and isstring(w.Primary.Ammo) then subKey = w.Primary.Ammo end
+	local byWep = wepClsCache[wClass]
+	if byWep then
+		local cached = byWep[subKey]
+		if cached ~= nil then return cached or nil end
+	else
+		byWep = {}
+		wepClsCache[wClass] = byWep
+	end
+	local ammo = ""
+	if at >= 0 and game.GetAmmoName then ammo = game.GetAmmoName(at) or "" end
+	if ammo == "" and istable(w.Primary) and isstring(w.Primary.Ammo) then ammo = w.Primary.Ammo end
+	local cls = MatchAmmoClass(ammo) or MatchAmmoClass(wClass)
+	byWep[subKey] = cls or false
+	return cls
 end
 -- profile, energy (0.7..1.6 of what is typical for the class), class name
 function F.Ballistic(dmg, dmgtype, attacker)
@@ -671,14 +694,7 @@ function F.Ballistic(dmg, dmgtype, attacker)
 	if bit.band(dmgtype or 0, DMG_BUCKSHOT or 0) ~= 0 then cls = "buckshot"
 	elseif bit.band(dmgtype or 0, DMG_SNIPER or 0) ~= 0 then cls = "sniper" end
 	if not cls then
-		local ammo, wep = WeaponNames(attacker)
-		-- the ammunition first, then the weapon's class name
-		for _, s in ipairs({ ammo or "", wep or "" }) do
-			if s ~= "" then
-				for _, m in ipairs(AMMO_CLASS) do if string.find(s, m[1], 1, true) then cls = m[2] break end end
-			end
-			if cls then break end
-		end
+		cls = WeaponClass(attacker)
 	end
 	if not cls then cls = dmg >= 80 and "sniper" or (dmg >= 45 and "magnum" or (dmg >= 28 and "rifle" or "pistol")) end
 	-- weapon packs that put rifles on HL2's pistol / SMG ammunition: the damage tells
@@ -744,7 +760,7 @@ function F.PlumeFilter(ent, start, out)
 end
 local plumeTokens, plumeT = 180, 0
 F.plumeStats = F.plumeStats or { streams = 0, landed = 0 }
-function F.ExitPlume(ent, pos, dir, prof, e, btype, oxy, mul, head)
+function F.ExitPlume(ent, pos, dir, prof, e, btype, oxy, mul, head, flt)
 	mul = mul or 1
 	if not G.Surfaces or not G.Surfaces.Impact or mul <= 0.001 or not pos or not dir then return 0 end
 	if pos:DistToSqr(EyePos()) > 3500 * 3500 then return 0 end
@@ -763,7 +779,8 @@ function F.ExitPlume(ent, pos, dir, prof, e, btype, oxy, mul, head)
 	local side, up = Frame(dir)
 	local rk = math.sqrt(e) * (head and 1.05 or 1) * math.Clamp(math.sqrt(mul), 0.6, 1.4)
 	local start = pos + dir * 1.5
-	plumeTr.filter = F.PlumeFilter(ent, start, plumeFlt)
+	local activeFlt = flt or F.PlumeFilter(ent, start, plumeFlt)
+	plumeTr.filter = activeFlt
 	for i = 1, n do
 		local d = dir
 		if i > 1 then
@@ -781,7 +798,7 @@ function F.ExitPlume(ent, pos, dir, prof, e, btype, oxy, mul, head)
 		local tries = 0
 		while tr.StartSolid and not tr.HitWorld and IsValid(tr.Entity) and tries < 2 do
 			tries = tries + 1
-			plumeFlt[#plumeFlt + 1] = tr.Entity
+			activeFlt[#activeFlt + 1] = tr.Entity
 			tr = util.TraceLine(plumeTr)
 		end
 		local dist = tr.Fraction * L1
@@ -883,7 +900,7 @@ function F.ExitPlume(ent, pos, dir, prof, e, btype, oxy, mul, head)
 	return n
 end
 
-function F.BackSpatter(ent, pos, nrm, bdir, S, btype, mul)
+function F.BackSpatter(ent, pos, nrm, bdir, S, btype, mul, flt, noExtras)
 	mul = mul or 1
 	if mul <= 0.001 then return end
 	local sz, sp, spread, amt = cvs()
@@ -896,15 +913,20 @@ function F.BackSpatter(ent, pos, nrm, bdir, S, btype, mul)
 		local v = vmax * (0.25 + 0.75 * math.random() ^ 0.7) * math.Clamp((0.4 / dmm) ^ 0.2, 0.7, 1.3)
 		spawnDrop(pos + nrm * 0.4 + d * U.RandRange(0, 0.4), d * v, dmm, ent, F.oxy, btype, 0.08, U.RandRange(1, 1.5))
 	end
-	F.DirectConeMist(pos + nrm * 0.5, back, 32, 95, math.Clamp(math.floor(3 + 3 * S * mul), 2, 8), 0.55 * math.min(S, 2) * mul, ent, F.oxy, btype, true, "A")
+	local useFlt = not noExtras and (flt or (F.PlumeFilter and F.PlumeFilter(ent, pos + nrm * 0.5, mistFlt))) or nil
+	if not noExtras then
+		F.DirectConeMist(pos + nrm * 0.5, back, 32, 95, math.Clamp(math.floor(3 + 3 * S * mul), 2, 8), 0.55 * math.min(S, 2) * mul, ent, F.oxy, btype, true, "A", useFlt)
+	end
 	if G.cv.mist:GetBool() then
 		local m = 0.35 * math.min(S, 2.5) * mul
 		F.MistCloud(pos + nrm * 0.5, back, 12 * F.UPM * sp, 0.6 * spread, m, btype)
-		F.MistDeposit(pos + nrm * 0.5, back, 0.55 * spread, 22 * S * mul, 32, ent, F.oxy, btype)
+		if not noExtras then
+			F.MistDeposit(pos + nrm * 0.5, back, 0.55 * spread, 22 * S * mul, 32, ent, F.oxy, btype, nil, useFlt)
+		end
 	end
 end
 
-function F.ForwardSpatter(ent, pos, nrm, bdir, S, btype, mul)
+function F.ForwardSpatter(ent, pos, nrm, bdir, S, btype, mul, flt, noExtras)
 	mul = mul or 1
 	if mul <= 0.001 then return end
 	local sz, sp, spread, amt = cvs()
@@ -921,11 +943,16 @@ function F.ForwardSpatter(ent, pos, nrm, bdir, S, btype, mul)
 		local d = F.ConeAsym(bdir, 15 * spread, 18 * spread, 14 * spread)
 		spawnDrop(pos + nrm * 0.4, d * vmax * U.RandRange(0.1, 0.26), F.Diameter("chunk", sz), ent, F.oxy * 0.95, ChunkType(btype), 0.12, U.RandRange(1.0, 1.5))
 	end
-	F.DirectConeMist(pos + nrm * 0.5, bdir, 24, 165, math.Clamp(math.floor(3 + 3 * S * mul), 3, 9), 0.95 * math.min(S, 2.2) * mul, ent, F.oxy, btype, true, "B")
+	local useFlt = not noExtras and (flt or (F.PlumeFilter and F.PlumeFilter(ent, pos + nrm * 0.5, mistFlt))) or nil
+	if not noExtras then
+		F.DirectConeMist(pos + nrm * 0.5, bdir, 24, 165, math.Clamp(math.floor(3 + 3 * S * mul), 3, 9), 0.95 * math.min(S, 2.2) * mul, ent, F.oxy, btype, true, "B", useFlt)
+	end
 	if G.cv.mist:GetBool() then
 		local m = 0.9 * math.min(S, 2.5) * mul
 		F.MistCloud(pos + nrm * 0.5, bdir, 25 * F.UPM * sp, 0.4 * spread, m, btype, false, 1.4)
-		F.MistDeposit(pos + nrm * 0.5, bdir, 0.4 * spread, 70 * S * mul, 52, ent, F.oxy, btype)
+		if not noExtras then
+			F.MistDeposit(pos + nrm * 0.5, bdir, 0.4 * spread, 70 * S * mul, 52, ent, F.oxy, btype, nil, useFlt)
+		end
 	end
 end
 
@@ -1148,9 +1175,10 @@ function F.BlastSpatter(ent, sites, d, P, btype, mul, oxy)
 	end
 	if G.cv.mist:GetBool() then
 		local c = sites[1].pos + d * 6
+		local bFlt = F.PlumeFilter and F.PlumeFilter(ent, c, mistFlt) or nil
 		F.MistCloud(c, axis, 24 * F.UPM * sp, 1.0 * spread, math.min(2.4 * Pc * mul, 4.5), btype, false, 2.2)
-		F.MistDeposit(c, axis, 0.75 * spread, 310 * Pc * mul, 135, ent, oxy, btype)
-		F.MistDeposit(c, (dh - up * 0.7):GetNormalized(), 0.8 * spread, 210 * Pc * mul, 95, ent, oxy, btype)
+		F.MistDeposit(c, axis, 0.75 * spread, 310 * Pc * mul, 135, ent, oxy, btype, nil, bFlt)
+		F.MistDeposit(c, (dh - up * 0.7):GetNormalized(), 0.8 * spread, 210 * Pc * mul, 95, ent, oxy, btype, nil, bFlt)
 	end
 end
 

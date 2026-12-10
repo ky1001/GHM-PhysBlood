@@ -300,6 +300,18 @@ function T.Update()
 	local now = CurTime()
 	if now < (T.next or 0) then return end
 	T.next = now + TICK
+	local hasWetWheel = false
+	for k, st in pairs(T.state) do
+		if now - (st.t or 0) > 10 then
+			T.state[k] = nil
+		elseif (st.load or 0) > 0.004 then
+			hasWetWheel = true
+		end
+	end
+	if not hasWetWheel and G.HasAnyBlood and not G.HasAnyBlood() then
+		if #wheels > 0 then wheels = {} T.stats.wheels = 0 end
+		return
+	end
 	C.Grid(now)
 	for _, w in ipairs(Scan(now)) do
 		if IsValid(w.ent) then

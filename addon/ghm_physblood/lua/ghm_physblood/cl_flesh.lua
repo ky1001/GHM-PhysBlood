@@ -152,8 +152,16 @@ local function OnVesselHit(ev)
 		art = artMul,
 		jet = baseJet,
 		oxy = oxy,
+		aerated = ev.aerated and true or nil,
 	})
 
+	local perEnt = 0
+	for i = #FL.vessels, 1, -1 do
+		if FL.vessels[i].ent == ent then
+			perEnt = perEnt + 1
+			if perEnt >= 2 then table.remove(FL.vessels, i) end
+		end
+	end
 	FL.vessels[#FL.vessels + 1] = {
 		ent = ent, btype = bt, bone = bone, lpos = lp, lnrm = ln,
 		em = em, baseRate = baseRate, baseJet = baseJet,
@@ -161,7 +169,7 @@ local function OnVesselHit(ev)
 		t0 = now, stop = now + (isArt and 24 or 12),
 		streamKey = "ghmfl_v_" .. ent:EntIndex() .. "_" .. tostring(ev.idx or math.random(1, 99)),
 	}
-	if #FL.vessels > 32 then table.remove(FL.vessels, 1) end
+	if #FL.vessels > 12 then table.remove(FL.vessels, 1) end
 	FL.stats.vessels = FL.stats.vessels + 1
 	return true
 end
@@ -232,6 +240,10 @@ local function OnFleshWound(ent, wpos, wnrm, dir, bone, hitPart, kind, s, fatal,
 	if not K then return end
 	local pen = (kind == K.BULLET or kind == K.SLASH or kind == K.STAB or kind == K.BLAST)
 	if not pen then return end
+	-- Coalesce rapid multi-pellet shotgun hits (0.08 s per body) so buckshot does not multiply emitters/vessels
+	local now = CurTime()
+	if now < (ent._ghmpbFlWoundCd or 0) then return end
+	ent._ghmpbFlWoundCd = now + 0.08
 	local sev = math.Clamp((s or 1) * (fatal and 1.35 or 1.0), 0.4, 2.6)
 	local rimPos = wpos + DownRimVec(wnrm or -dir) * (0.75 + 0.35 * sev)
 	local vdef = hitPart and VESSEL_PARTS[hitPart]
@@ -272,8 +284,8 @@ local function OnFleshWound(ent, wpos, wnrm, dir, bone, hitPart, kind, s, fatal,
 				local scale = G.cv.fleshbleed:GetFloat() * (G.cv.bleed and G.cv.bleed:GetFloat() or 1)
 				W.AddEmitter(b, {
 					kind = "weep", bone = bone or 0, lpos = lp, lnrm = ln,
-					rate = 0.85 * sev * scale, reservoir = 26 * sev * scale, stop = CurTime() + 42,
-					surface = 0.72, radius = 0.26, oxy = 0.82,
+					rate = 0.42 * sev * scale, reservoir = 16 * sev * scale, stop = CurTime() + 42,
+					surface = 0.45, radius = 0.18, oxy = 0.82,
 				})
 			end
 		end
@@ -305,7 +317,37 @@ hook.Add("GHMFL_ClientBisect", "ghmpb_flesh_bisect", function(ent, gib, cWorld, 
 	if not ok then ErrorNoHalt("[GHMPB] GHM FLESH bisect bridge: " .. tostring(err) .. "\n") end
 end)
 
-local wellTr = { mask = MASK_SOLID_BRUSHONLY, output = {} }
+local function WellTraceFilter(e)
+	if not IsValid(e) then return true end
+	if e:IsWorld() then return true end
+	if G.Surfaces and G.Surfaces.IsGround and G.Surfaces.IsGround(e) then return true end
+	if e:IsPlayer() or e:IsNPC() or e:IsRagdoll() or e:IsWeapon() or (e.IsNextBot and e:IsNextBot()) then return false end
+	local c = e:GetClass()
+	if c == "prop_ragdoll" or c == "class C_ClientRagdoll" or c == "gmod_hands" then return false end
+	return true
+end
+
+local function HandoffEnt(e)
+	if not e then return e end
+	if IsValid(e) and not e:GetNoDraw() then return e end
+	local rag = (IsValid(e.ghmflRagdoll) and e.ghmflRagdoll)
+		or (GHMFL and GHMFL.Render and GHMFL.Render.ragOf and IsValid(GHMFL.Render.ragOf[e]) and GHMFL.Render.ragOf[e])
+		or (G.Render and G.Render.ragOf and IsValid(G.Render.ragOf[e]) and G.Render.ragOf[e])
+	if IsValid(rag) and rag ~= e then return rag end
+	return e
+end
+
+local function AnchorDownDir(ent, pos, wn)
+	if wn.z > 0.9 then
+		local out = pos - ent:WorldSpaceCenter()
+		out.z = 0
+		if out:LengthSqr() > 0.25 then out:Normalize() return out end
+		return Vector(1, 0, 0)
+	end
+	return DownRimVec(wn)
+end
+
+local wellTr = { mask = MASK_SOLID, filter = WellTraceFilter, output = {} }
 local nextWellScan = 0
 
 function FL.Update()
@@ -319,8 +361,8 @@ function FL.Update()
 	-- 1. Modulate severed vessel emitters & 3D streams with live heart-rate / bleed severity (works natively with GHMFL NW2 bleed)
 	for i = #FL.vessels, 1, -1 do
 		local v = FL.vessels[i]
-		local e = v.ent
-		if not IsValid(e) and e and e.ghmflRagdoll and IsValid(e.ghmflRagdoll) then e = e.ghmflRagdoll v.ent = e end
+		local e = HandoffEnt(v.ent)
+		if e ~= v.ent then v.ent = e end
 		if not IsValid(e) or now > v.stop then
 			table.remove(FL.vessels, i)
 		else
@@ -349,12 +391,12 @@ function FL.Update()
 				v.em.rate = v.baseRate * press
 				if v.baseJet then v.em.jet = v.baseJet * (0.35 + 0.65 * press) end
 			end
-			if v.arterial and press > 0.20 and G.Streams and G.Streams.Feed and U and U.LocalToWorld then
+			if v.arterial and press > 0.20 and G.Streams and G.Streams.Feed and U and U.BoneToWorld then
 				local pulse = (P and P.PulseOf) and P.PulseOf(e, now) or (math.max(0, math.sin(now * bpm / 60 * 6.283)) ^ 1.6)
 				if pulse > 0.45 then
 					G.Streams.Feed(v.streamKey, function()
 						if not IsValid(e) then return nil end
-						local wp, wn = U.LocalToWorld(e, v.bone, v.lpos, v.lnrm)
+						local wp, wn = U.BoneToWorld(e, v.bone, v.lpos, v.lnrm)
 						if not wp or not wn then return nil end
 						local sp = (110 + 185 * pulse) * press * math.min(v.mult, 1.8)
 						return wp + wn * 0.4, wn * sp + e:GetVelocity()
@@ -367,7 +409,8 @@ function FL.Update()
 	-- 2. Frothy oxygenated cough bursts from punctured lungs / cut airways
 	for i = #FL.airways, 1, -1 do
 		local a = FL.airways[i]
-		local e = a.ent
+		local e = HandoffEnt(a.ent)
+		if e ~= a.ent then a.ent = e end
 		if not IsValid(e) or now > a.stop then
 			table.remove(FL.airways, i)
 		elseif now >= a.nextCough then
@@ -380,8 +423,8 @@ function FL.Update()
 				table.remove(FL.airways, i)
 			else
 				a.nextCough = now + U.RandRange(0.9, 2.0)
-				if U and U.LocalToWorld and G.Wounds and G.Wounds.Spray then
-					local wp, wn = U.LocalToWorld(e, a.bone, a.lpos, a.lnrm)
+				if U and U.BoneToWorld and G.Wounds and G.Wounds.Spray then
+					local wp, wn = U.BoneToWorld(e, a.bone, a.lpos, a.lnrm)
 					if wp and wn then
 						G.Wounds.Spray({
 							pos = wp + wn * 0.8, dir = (wn + Vector(0, 0, 0.18)):GetNormalized(),
@@ -394,52 +437,150 @@ function FL.Update()
 		end
 	end
 
-	-- 3. Deep cavernous GHMFL craters (fb.cr.patches) well rich visceral blood down the body & onto the floor
+	-- 3. Couple directly to GHM FLESH Next-Gen 3D carved / deformed mesh anchors (rims, wounds, peeled skin tips, exit tunnels),
+	--    falling back cleanly to legacy fb.cr.patches when Next-Gen anchors are unavailable.
 	if now >= nextWellScan and GHMFL and GHMFL.Bodies then
-		nextWellScan = now + 0.25
+		local govP = G.Gov and (G.Gov.p or 0) or 0
+		nextWellScan = now + 0.25 + 0.40 * govP
+		local anchorCadence = 1 + 1.5 * govP
+		local maxAnchors = govP > 0.5 and 3 or 4
 		local eye = EyePos()
+		local getNgAnchors = GHMFL.NextGen and GHMFL.NextGen.GetBleedAnchors
 		for ent, fb in pairs(GHMFL.Bodies) do
-			local patches = fb and fb.cr and fb.cr.patches
-			if IsValid(ent) and fb.ent == ent and patches and #patches > 0 and ent:GetPos():DistToSqr(eye) < 1100 * 1100 then
-				local bt = G.BloodTypeOf(ent)
-				if bt ~= nil then
-					local vel = ent:GetVelocity()
-					local moving = vel:Length2DSqr() > 256
-					for pi = 1, math.min(#patches, 8) do
-						local p = patches[pi]
-						if p and p.built and not p.dead and ((p.holes or 0) > 0 or #(p.wounds or {}) >= 1) then
-							local nextT = FL.craterWell[p] or 0
-							local age = now - (p.bakedAt or fb.touched or now)
-							if age < 35 and now >= nextT then
-								FL.craterWell[p] = now + U.RandRange(0.35, 0.85)
-								local bm = p.ref and ent:GetBoneMatrix(p.ref)
-								local wp = (bm and p.centre) and (bm * p.centre) or ent:WorldSpaceCenter()
-								local wn = (wp - ent:WorldSpaceCenter())
-								if wn:LengthSqr() > 1e-4 then wn:Normalize() else wn = Vector(0, 0, 1) end
-								local dn = DownRimVec(wn)
-								local rimLow = wp + dn * math.Clamp((p.r or 3) * 0.82, 1.4, 3.8)
-								local isHole = (p.holes or 0) > 0
-								if G.Entities and G.Entities.Impact then
-									G.Entities.Impact(ent, rimLow, wn, dn * 50 + Vector(0, 0, -25), isHole and 0.42 or 0.30,
-										isHole and 22 or 12, 1, 0, 1.85, 0.2, p.ref, { btype = bt, oxy = isHole and 0.56 or 0.72 })
+			if IsValid(ent) and (fb.ent == nil or fb.ent == ent) and ent:GetPos():DistToSqr(eye) < 1100 * 1100 then
+				local ngAnchors = nil
+				if getNgAnchors then
+					local okNg, resNg = pcall(getNgAnchors, ent)
+					if okNg and istable(resNg) and #resNg > 0 then ngAnchors = resNg end
+				end
+				local patches = fb and fb.cr and fb.cr.patches
+				if ngAnchors or (patches and #patches > 0) then
+					local bt = G.BloodTypeOf(ent)
+					if bt ~= nil then
+						local vel = ent:GetVelocity()
+						local moving = vel:Length2DSqr() > 256
+						local lying = ent:IsRagdoll() and not G.LivingRagdoll(ent)
+						if ngAnchors then
+							for ai = 1, math.min(#ngAnchors, maxAnchors) do
+								local a = ngAnchors[ai]
+								if a and a.pos then
+									local wkey = a.patch or ent
+									local subk = a.key or ((a.kind or "rim") .. "_" .. ai)
+									local slot = FL.craterWell[wkey]
+									local nextT = (type(slot) == "table" and slot[subk]) or 0
+									local age = a.age or (now - (a.bakedAt or a.t0 or (a.patch and a.patch.bakedAt) or fb.touched or now))
+									if age < 38 and now >= nextT then
+										if type(slot) ~= "table" then slot = {} FL.craterWell[wkey] = slot end
+										slot[subk] = now + U.RandRange(0.45, 0.95) * anchorCadence
+										local wn = a.nrm
+										if not wn or wn:LengthSqr() < 1e-4 then
+											wn = a.pos - ent:WorldSpaceCenter()
+											if wn:LengthSqr() > 1e-4 then wn:Normalize() else wn = Vector(0, 0, 1) end
+										end
+										local dn = AnchorDownDir(ent, a.pos, wn)
+										local kind = a.kind or "rim"
+										local isHole = a.isHole and true or false
+										local oxy = isHole and 0.58 or 0.76
+										local ab = a.bone or (U.NearestBone and U.NearestBone(ent, a.pos)) or 0
+										if kind ~= "peelTip" and G.Entities and G.Entities.Impact then
+											G.Entities.Impact(ent, a.pos, wn, dn * 48 + Vector(0, 0, -20), isHole and 0.22 or 0.17,
+												isHole and 14 or 9, 1, 0, 2.5, 0.22, ab, { btype = bt, oxy = oxy })
+										end
+										local directPool = false
+										local maxGap = (lying and age > 0.8) and 14.0 or 4.0
+										if not moving and (wn.z < 0.25 or (lying and age > 0.8)) then
+											wellTr.start = a.pos + Vector(0, 0, 1)
+											wellTr.endpos = a.pos - Vector(0, 0, maxGap + 1.5)
+											util.TraceLine(wellTr)
+											local r = wellTr.output
+											local gap = (r and r.Hit) and (a.pos.z - r.HitPos.z) or math.huge
+											if r and r.Hit and not r.StartSolid and not r.HitSky and r.HitNormal.z > 0.5 and gap < maxGap and G.Surfaces and G.Surfaces.Impact then
+												local runoffScale = (wn.z < 0.25 and gap < 4.0) and 1.0 or 0.55
+												G.Surfaces.Impact(r.HitPos, r.HitNormal, Vector(0, 0, -50), (isHole and 0.9 or 0.65) * (0.75 + 0.25 * runoffScale),
+													(isHole and 26 or 14) * runoffScale, 1, 0, 1.05, 0.1, r, isHole and 0.54 or 0.68, bt)
+												if G.Surfaces.WellWave then G.Surfaces.WellWave(r.HitPos, 0.35 * runoffScale) end
+												FL.stats.craters = FL.stats.craters + 1
+												directPool = (wn.z < 0.25 and gap < 4.0)
+											end
+										end
+										if not directPool then
+											local dropPos = a.pos + wn * 0.6 + dn * 0.8
+											local isTip = (kind == "peelTip" or kind == "tunnelExit")
+											if moving then
+												if G.Particles and G.Particles.Spawn then
+													G.Particles.Spawn({
+														pos = dropPos, vel = vel * 0.85 + wn * 10 + VectorRand() * 12 + Vector(0, 0, -24),
+														r = U.RandRange(1.1, 1.85), owner = ent, oxy = oxy, btype = bt,
+														stretch = 1.45, spin = 6, ownerGrace = 0.2,
+													})
+												end
+											elseif G.Particles and G.Particles.Hang then
+												local hangVol = isTip and (isHole and 30 or 20) or (isHole and 22 or 14)
+												G.Particles.Hang(dropPos, vel + wn * 6 + dn * 4, hangVol, ent, oxy, bt)
+											end
+										end
+									end
 								end
-								if moving and G.Particles and G.Particles.Spawn then
-									-- Wounded moving NPC sheds velocity-inheriting drips from every open crater
-									G.Particles.Spawn({
-										pos = rimLow, vel = vel * 0.85 + VectorRand() * 14 + Vector(0, 0, -25),
-										r = U.RandRange(1.2, 2.0), owner = ent, oxy = 0.65, btype = bt,
-										stretch = 1.45, spin = 6, ownerGrace = 0.15,
-									})
-								else
-									wellTr.start = rimLow + Vector(0, 0, 2)
-									wellTr.endpos = rimLow - Vector(0, 0, 48)
-									util.TraceLine(wellTr)
-									local r = wellTr.output
-									if r and r.Hit and not r.StartSolid and G.Surfaces and G.Surfaces.Impact then
-										G.Surfaces.Impact(r.HitPos, r.HitNormal, Vector(0, 0, -50), isHole and 0.9 or 0.65,
-											isHole and 26 or 14, 1, 0, 1.05, 0.1, r, isHole and 0.54 or 0.68, bt)
-										if G.Surfaces.WellWave then G.Surfaces.WellWave(r.HitPos, 0.35) end
-										FL.stats.craters = FL.stats.craters + 1
+							end
+						elseif patches and #patches > 0 then
+							for pi = 1, math.min(#patches, 8) do
+								local p = patches[pi]
+								if p and p.built and not p.dead and ((p.holes or 0) > 0 or #(p.wounds or {}) >= 1) then
+									local prevT = FL.craterWell[p]
+									local nextT = type(prevT) == "number" and prevT or 0
+									local age = now - (p.bakedAt or fb.touched or now)
+									if age < 35 and now >= nextT then
+										local bm = p.ref and ent:GetBoneMatrix(p.ref)
+										if bm and p.centre then
+											FL.craterWell[p] = now + U.RandRange(0.35, 0.85)
+											local wp = bm * p.centre
+											local wn = (wp - ent:WorldSpaceCenter())
+											if wn:LengthSqr() > 1e-4 then wn:Normalize() else wn = Vector(0, 0, 1) end
+											local dn = AnchorDownDir(ent, wp, wn)
+											local rimLow = wp + dn * math.Clamp((p.r or 3) * 0.82, 1.4, 3.8)
+											local isHole = (p.holes or 0) > 0
+											local oxy = isHole and 0.56 or 0.72
+											if G.Entities and G.Entities.Impact then
+												G.Entities.Impact(ent, rimLow, wn, dn * 50 + Vector(0, 0, -25), isHole and 0.42 or 0.30,
+													isHole and 22 or 12, 1, 0, 1.85, 0.2, p.ref, { btype = bt, oxy = oxy })
+											end
+											local directPool = false
+											local maxGap = (lying and age > 0.8) and 14.0 or 4.0
+											if not moving and (wn.z < 0.25 or (lying and age > 0.8)) then
+												wellTr.start = rimLow + Vector(0, 0, 1)
+												wellTr.endpos = rimLow - Vector(0, 0, maxGap + 1.5)
+												util.TraceLine(wellTr)
+												local r = wellTr.output
+												local gap = (r and r.Hit) and (rimLow.z - r.HitPos.z) or math.huge
+												if r and r.Hit and not r.StartSolid and not r.HitSky and r.HitNormal.z > 0.5 and gap < maxGap and G.Surfaces and G.Surfaces.Impact then
+													local runoffScale = (wn.z < 0.25 and gap < 4.0) and 1.0 or 0.55
+													G.Surfaces.Impact(r.HitPos, r.HitNormal, Vector(0, 0, -50), (isHole and 0.9 or 0.65) * (0.75 + 0.25 * runoffScale),
+														(isHole and 26 or 14) * runoffScale, 1, 0, 1.05, 0.1, r, isHole and 0.54 or 0.68, bt)
+													if G.Surfaces.WellWave then G.Surfaces.WellWave(r.HitPos, 0.35 * runoffScale) end
+													FL.stats.craters = FL.stats.craters + 1
+													directPool = (wn.z < 0.25 and gap < 4.0)
+												end
+											end
+											if not directPool then
+												local dropPos = rimLow + wn * 0.6 + dn * 0.8
+												if moving and G.Particles and G.Particles.Spawn then
+													-- Wounded moving NPC sheds velocity-inheriting drips from every open crater
+													G.Particles.Spawn({
+														pos = dropPos, vel = vel * 0.85 + wn * 10 + VectorRand() * 14 + Vector(0, 0, -25),
+														r = U.RandRange(1.2, 2.0), owner = ent, oxy = oxy, btype = bt,
+														stretch = 1.45, spin = 6, ownerGrace = 0.2,
+													})
+												elseif G.Particles and G.Particles.Hang then
+													G.Particles.Hang(dropPos, vel + wn * 6 + dn * 4, isHole and 28 or 18, ent, oxy, bt)
+												elseif G.Particles and G.Particles.Spawn then
+													G.Particles.Spawn({
+														pos = dropPos, vel = vel * 0.4 + wn * 6 + Vector(0, 0, -18),
+														r = U.RandRange(1.0, 1.6), owner = ent, oxy = oxy, btype = bt,
+														stretch = 1.2, spin = 4, ownerGrace = 0.2,
+													})
+												end
+											end
+										end
 									end
 								end
 							end

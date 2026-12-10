@@ -12,6 +12,18 @@ local function Ready()
 	net.Start("ghmpb_ready")
 	net.SendToServer()
 end
+function HC.RequestResync()
+	if type(G.ServerRuns) == "function" and not G.ServerRuns() then return end
+	HC.world, HC.bodies = {}, {}
+	if util.NetworkStringToID and util.NetworkStringToID("ghmpb_hist_resync") == 0 then
+		Ready()
+		return
+	end
+	net.Start("ghmpb_hist_resync")
+	net.SendToServer()
+end
+G.Hist = G.Hist or {}
+G.Hist.RequestResync = HC.RequestResync
 hook.Add("InitPostEntity", "ghmpb_history", function()
 	timer.Simple(1, Ready)
 	timer.Simple(8, Ready)
@@ -55,7 +67,16 @@ local function Spread(v, speed)
 	return rmm * math.Clamp(1 + 0.48 * We ^ 0.25, 1.25, 6.5) * G.MM_TO_UNITS
 end
 
-local trW = { mask = MASK_SOLID_BRUSHONLY }
+local function WorldTraceFilter(e)
+	if not IsValid(e) then return true end
+	if e:IsWorld() then return true end
+	if G.Surfaces and G.Surfaces.IsGround and G.Surfaces.IsGround(e) then return true end
+	if e:IsPlayer() or e:IsNPC() or e:IsRagdoll() or e:IsWeapon() or (e.IsNextBot and e:IsNextBot()) then return false end
+	local c = e:GetClass()
+	if c == "prop_ragdoll" or c == "class C_ClientRagdoll" or c == "gmod_hands" then return false end
+	return true
+end
+local trW = { mask = MASK_SOLID, filter = WorldTraceFilter }
 local function ApplyWorld(r)
 	trW.start, trW.endpos = r.pos + r.nrm * 6, r.pos - r.nrm * 12
 	local tr = util.TraceLine(trW)
@@ -74,6 +95,14 @@ local function ApplyWorld(r)
 		end
 	else
 		local spatter = r.kind == 3
+		if spatter then
+			local Fo = G.Forensic
+			if Fo and Fo.CRBDecal and Fo.cvCrbDecals and Fo.cvCrbDecals:GetBool() then
+				local hitEnt = (IsValid(tr.Entity) and not tr.Entity:IsWorld()) and tr.Entity or nil
+				local sz = math.Clamp((r.rad or 10) * 0.85, 4.5, 22)
+				Fo.CRBDecal(p + n * 0.1, n, sz, hitEnt, r.bt, r.dir)
+			end
+		end
 		local cnt = spatter and math.Clamp(math.floor(r.vol / 60), 5, 40) or math.Clamp(math.floor(r.vol / 150), 2, 8)
 		local per = r.vol / cnt
 		local residue = 1 - wet * 0.75
@@ -91,10 +120,22 @@ end
 local function ApplyBody(e)
 	local ent = e.ent
 	if not IsValid(ent) then return true end
-	if ent:IsDormant() or not ent:GetBoneMatrix(0) then return false end
+	if ent:IsDormant() then return false end
+	if U.EnsureBones then U.EnsureBones(ent) end
+	if not ent:GetBoneMatrix(0) then return false end
 	local btype = G.BloodTypeOf(ent)
 	if btype == nil then return true end
 	local E = G.Entities
+	local W = G.Wounds
+	local A = G.Anatomy
+	local b = W and W.Body and W.Body(ent) or nil
+	if b then b.btype = btype end
+	local now = CurTime()
+	local deadBody = b and (b.dead or (ent:IsRagdoll() and not G.LivingRagdoll(ent))) or false
+	local maxBleedAge = deadBody and math.min((G.cv.corpsebleed and G.cv.corpsebleed:GetFloat() or 180) * 0.75, 90) or 45
+	local canEmit = b and W and W.AddEmitter and W.CorpseFactor(b) > 0.05 and W.BloodLeft(b) > 5
+	local bleedScale = (G.cv.bleed and G.cv.bleed:GetFloat() or 1) * (G.cv_sv_bleed and G.cv_sv_bleed:GetFloat() or 1)
+	local emitCandidates = {}
 	for _, h in ipairs(e.hits) do
 		local m = ent:GetBoneMatrix(h.b)
 		if m then
@@ -104,9 +145,51 @@ local function ApplyBody(e)
 			surf, sn = U.SnapToMesh(ent, surf, sn, h.b)
 			local wet = Wet(h.t)
 			local S = h.S
-			E.Impact(ent, surf, sn, vector_origin, 0.32 * math.sqrt(S), 220 * S, 2, 0, 1, 0.85, h.b, { oxy = 0.6 })
-			if wet > 0.05 then E.Impact(ent, surf, sn, vector_origin, 0.4, 500 * S * wet, 1, 0, 1, 0, h.b, { oxy = 0.6 }) end
-			if wet < 0.95 then E.Impact(ent, surf, sn, vector_origin, 0.9 * math.sqrt(S), 300 * S * (1 - wet), 0, 0, 1, 1, h.b, { oxy = 0.6 }) end
+			local region = (A and A.RegionFromHit) and A.RegionFromHit(ent, h.b, 0) or (A and A.OTHER or "other")
+			local oxy = (W and W.RegOxy) and W.RegOxy(region, ent) or 0.72
+			local extra = { oxy = oxy, btype = btype }
+			E.Impact(ent, surf, sn, vector_origin, 0.32 * math.sqrt(S), 220 * S, 2, 0, 1, 0.85, h.b, extra)
+			if wet > 0.05 then E.Impact(ent, surf, sn, vector_origin, 0.4, 500 * S * wet, 1, 0, 1, 0, h.b, extra) end
+			if wet < 0.95 then E.Impact(ent, surf, sn, vector_origin, 0.9 * math.sqrt(S), 300 * S * (1 - wet), 0, 0, 1, 1, h.b, extra) end
+			if b then
+				local lp, ln = U.BoneToLocal and U.BoneToLocal(ent, h.b, surf, sn)
+				lp = lp or h.lp
+				ln = ln or h.ln
+				local dup = false
+				for _, w in ipairs(b.wounds) do
+					if w.bone == h.b and w.lpos and w.lpos:DistToSqr(lp) < 6.25 then dup = true break end
+				end
+				if not dup then
+					b.wounds[#b.wounds + 1] = { bone = h.b, lpos = lp, lnrm = ln, region = region, S = S, time = h.t, pen = true }
+					if #b.wounds > 12 then table.remove(b.wounds, 1) end
+				end
+				local age = math.max(0, now - h.t)
+				if canEmit and age < maxBleedAge then
+					emitCandidates[#emitCandidates + 1] = { bone = h.b, lpos = lp, lnrm = ln, S = S, age = age, oxy = oxy }
+				end
+			end
+		end
+	end
+	if canEmit and #emitCandidates > 0 and bleedScale > 0 then
+		table.sort(emitCandidates, function(x, y) return x.age < y.age end)
+		local maxNew = math.min(#emitCandidates, 3)
+		for k = 1, maxNew do
+			local c = emitCandidates[k]
+			local rem = maxBleedAge - c.age
+			local frac = math.Clamp(rem / math.max(maxBleedAge, 1), 0.2, 1)
+			W.AddEmitter(b, {
+				kind = "weep",
+				bone = c.bone,
+				lpos = c.lpos,
+				lnrm = c.lnrm,
+				rate = 0.55 * c.S * frac * bleedScale,
+				reservoir = 16 * c.S * frac * bleedScale,
+				stop = now + math.min(rem, 35),
+				surface = 0.40,
+				radius = 0.22,
+				oxy = c.oxy * 0.9,
+				fatal = deadBody and true or nil,
+			})
 		end
 	end
 	HC.stats.bodies = HC.stats.bodies + 1
@@ -119,10 +202,11 @@ hook.Add("Think", "ghmpb_history", function()
 	if not (G.cv.enable:GetBool() and G.cv_sv_enable:GetBool()) then HC.world, HC.bodies = {}, {} return end
 	local t = SysTime()
 	local eye = EyePos()
-	if #HC.world > PER_FRAME then
+	local per = #HC.world > 24 and 6 or PER_FRAME
+	if #HC.world > per then
 		table.sort(HC.world, function(a, b) return a.pos:DistToSqr(eye) > b.pos:DistToSqr(eye) end)
 	end
-	for _ = 1, PER_FRAME do
+	for _ = 1, per do
 		local r = table.remove(HC.world)
 		if not r then break end
 		local ok, err = pcall(ApplyWorld, r)

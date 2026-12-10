@@ -178,6 +178,7 @@ local function ScreenAt(pos)
 	return x, y
 end
 S.ScreenAt = ScreenAt
+local viewCache = { o = Vector(), f = Vector(), r = Vector(), u = Vector(), tx = 1, ty = 1, t = 0 }
 local function CaptureView()
 	local o, a = EyePos(), EyeAngles()
 	local fov = 75
@@ -185,7 +186,18 @@ local function CaptureView()
 	if vs and vs.fov then fov = vs.fov end
 	local asp = ScrW() / math.max(ScrH(), 1)
 	local tx = math.tan(math.rad(math.Clamp(fov, 10, 170) * 0.5))
-	S.view = { o = o, f = a:Forward(), r = a:Right(), u = a:Up(), tx = tx, ty = tx / asp, t = RealTime() }
+	local p, y, r = math.rad(a.p), math.rad(a.y), math.rad(a.r)
+	local sp, cp = math.sin(p), math.cos(p)
+	local sy, cy = math.sin(y), math.cos(y)
+	local sr, cr = math.sin(r), math.cos(r)
+	viewCache.o:Set(o)
+	viewCache.f:SetUnpacked(cp * cy, cp * sy, -sp)
+	viewCache.r:SetUnpacked(-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp)
+	viewCache.u:SetUnpacked(cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp)
+	viewCache.tx = tx
+	viewCache.ty = tx / asp
+	viewCache.t = RealTime()
+	S.view = viewCache
 end
 
 local function Viewer()
@@ -710,6 +722,7 @@ function S.Clear()
 end
 
 hook.Add("RenderScreenspaceEffects", "ghmpb_screen", function()
+	if U.IsSecondaryPass and U.IsSecondaryPass() then return end
 	CaptureView()
 	if #S.drops == 0 and not S.SimActive() then return end
 	if not S.On() then S.Clear() return end
@@ -763,16 +776,15 @@ end)
 -- the blood on your hands and weapon is drawn right after them, in the view model pass (drawing them again from in here must
 -- not start this over)
 local inVM = false
+local VM_SKIP_FLAGS = bit.bor(
+	STUDIO_DRAWTRANSLUCENTSUBMODELS or 4,
+	STUDIO_WIREFRAME or 32,
+	STUDIO_TRANSPARENCY or 0x80000000,
+	STUDIO_SHADOWDEPTHTEXTURE or 0x40000000,
+	STUDIO_SSAODEPTHTEXTURE or 0x08000000
+)
 S.vmDraws = S.vmDraws or 0
-local function DrawVM(ent)
-	if inVM or not IsValid(ent) then return end
-	local E = G.Entities
-	if E and E.VMPassBegin then E.VMPassBegin(ent) end
-	if #S.vmQueue > 0 then S.HandsBloodNow(ent) end
-	if not E or not E.domains or not E.domains[ent] or not E.DrawViewModel then
-		if E and E.VMPassEnd then E.VMPassEnd() end
-		return
-	end
+local function DrawVMNow(ent, E)
 	inVM = true
 	local ok, err = pcall(E.DrawViewModel, ent)
 	inVM = false
@@ -784,8 +796,28 @@ local function DrawVM(ent)
 		if S.errors < 10 then ErrorNoHalt("[GHMPB] view model blood: " .. tostring(err) .. "\n") end
 	end
 end
-hook.Add("PostDrawViewModel", "ghmpb_vmblood", function(vm) DrawVM(vm) end)
-hook.Add("PostDrawPlayerHands", "ghmpb_vmblood", function(hands) DrawVM(hands) end)
+local function DrawVM(ent, flags)
+	if inVM or not IsValid(ent) then return end
+	if U.IsSecondaryPass and U.IsSecondaryPass() then return end
+	if type(flags) == "number" and flags ~= 0 and bit.band(flags, VM_SKIP_FLAGS) ~= 0 then return end
+	local f = FrameNumber()
+	if ent._ghmpbVmFrame == f then return end
+	ent._ghmpbVmFrame = f
+	local E = G.Entities
+	if E and E.VMPassBegin then E.VMPassBegin(ent) end
+	if #S.vmQueue > 0 then S.HandsBloodNow(ent) end
+	if not E or not E.domains or not E.domains[ent] or not E.DrawViewModel then
+		if E and E.VMPassEnd then E.VMPassEnd() end
+		return
+	end
+	DrawVMNow(ent, E)
+end
+hook.Add("PostDrawViewModel", "ghmpb_vmblood", function(vm, ply, wep, flags)
+	DrawVM(vm, flags)
+end)
+hook.Add("PostDrawPlayerHands", "ghmpb_vmblood", function(hands, vm, ply, wep, flags)
+	DrawVM(hands, flags)
+end)
 
 concommand.Add("ghmpb_screen_test", function(_, _, args)
 	local bt = tonumber(args[1] or "0") or 0

@@ -326,6 +326,7 @@ local function Scan()
 	local now = CurTime()
 	if (D.scanT or 0) > now then return end
 	D.scanT = now + 1
+	if G.HasAnyBlood and not G.HasAnyBlood() then D.anyT = 0 return end
 	local any = false
 	for _, p in pairs(G.Surfaces.patches) do if p.dust then any = true break end end
 	if not any then for _, a in pairs(G.Surfaces.after) do if a.dust then any = true break end end end
@@ -336,14 +337,34 @@ hook.Add("Think", "ghmpb_dust", function() if On() then Scan() end end)
 
 function D.IsBlastSound(data)
 	if not data then return false end
-	local orig = string.lower(data.OriginalSoundName or "")
-	local snd = string.lower(data.SoundName or "")
-	if string.find(orig, "baseexplosioneffect", 1, true) then return true end
-	return string.find(snd, "^weapons/explode%d") ~= nil or string.find(snd, "^%)?weapons/explode%d") ~= nil
+	local orig = data.OriginalSoundName
+	if orig and #orig >= 19 then
+		local b1 = string.byte(orig, 1)
+		if b1 == 66 or b1 == 98 or string.find(orig, "xplo", 1, true) or string.find(orig, "XPLO", 1, true) then
+			if string.find(string.lower(orig), "baseexplosioneffect", 1, true) then return true end
+		end
+	end
+	local snd = data.SoundName
+	if not snd or #snd < 16 then return false end
+	local b1 = string.byte(snd, 1)
+	local off = 0
+	if b1 == 41 then
+		off = 1
+		local b2 = string.byte(snd, 2)
+		if b2 ~= 119 and b2 ~= 87 then return false end
+	elseif b1 ~= 119 and b1 ~= 87 then
+		return false
+	end
+	local be, bx = string.byte(snd, 9 + off, 10 + off)
+	if (be ~= 101 and be ~= 69) or (bx ~= 120 and bx ~= 88) then return false end
+	local low = string.lower(snd)
+	return string.find(low, "^weapons/explode%d") ~= nil or string.find(low, "^%)?weapons/explode%d") ~= nil
 end
 hook.Add("EntityEmitSound", "ghmpb_dust", function(data)
-	if not On() or not D.IsBlastSound(data) then return end
-	if (data.SoundLevel or 140) < 90 then return end
+	if not data or (data.SoundLevel or 140) < 90 then return end
+	if not On() then return end
+	if G.HasAnyBlood and not G.HasAnyBlood() then return end
+	if not D.IsBlastSound(data) then return end
 	local e = data.Entity
 	local pos = data.Pos or (IsValid(e) and not e:IsWorld() and e:GetPos()) or nil
 	if not pos or pos:IsZero() or pos:DistToSqr(EyePos()) > 4000 * 4000 then return end

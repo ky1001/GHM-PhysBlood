@@ -171,10 +171,10 @@ float ghmpb_layerDry()  { return floor(SC13.w) / 64.0; }
 // surface under the blood * 0.999 (1.26.10: the fresh shine, from Lua's "Fresh blood wetness")
 float ghmpb_reflScale() { float w = floor(SC12.w); return (w - 256.0 * floor(w / 256.0)) / 64.0; }
 #if GHMPB_GLOSSY
-// (1.26.12) + 8192: "Glossy blood" (ghmpb_glossy, Lua G.Glossy - world surface shaders only)
+// (2.1.0) Physical liquid blood F0 = 0.027, max 0.042 with ghmpb_glossy (never 0.065 * 8x white leak blob!)
 float ghmpb_freshShine() { float w = floor(SC12.w / 256.0); return (w - 32.0 * floor(w / 32.0)) * 0.25; }
 float ghmpb_glossy() { return SC12.w > 8191.5 ? 1.0 : 0.0; }
-#define GHMPB_F0_WETC lerp(GHMPB_F0_WET, 0.065, ghmpb_glossy())
+#define GHMPB_F0_WETC lerp(GHMPB_F0_WET, 0.042, ghmpb_glossy())
 #else
 float ghmpb_freshShine() { return floor(SC12.w / 256.0) * 0.25; }
 #define GHMPB_F0_WETC GHMPB_F0_WET
@@ -232,7 +232,7 @@ float ghmpb_serumOn() { return SC2.w > 1023.5 ? 1.0 : 0.0; }
 // (1.26.12) the table at texels (0, 0) of the 2048 x 2048 detail atlas (GPU.MATTAB_X / _Y in cl_gpu.lua)
 float4 ghmpb_mat(float row, float vo) { return tex2Dlod(MatT, float4((ghmpb_matId() * 2.0 + 1.0) / 2048.0, (row * 2.0 + 1.0 + vo) / 2048.0, 0, 0)); }
 #else
-float4 ghmpb_mat(float row, float vo) { return tex2Dlod(MatT, float4((ghmpb_matId() * 2.0 + 1.0) / 64.0, (row * 2.0 + 1.0 + vo) / 8.0, 0, 0)); }
+float4 ghmpb_mat(float row, float vo) { return tex2Dlod(MatT, float4((ghmpb_matId() * 2.0 + 1.0) / 64.0, (row * 2.0 + 1.0 + vo) / 16.0, 0, 0)); }
 #endif
 #else
 float4 ghmpb_mat(float row, float vo) { return row < 0.5 ? float4(0, 1, 1, 1) : (row < 1.5 ? float4(1, 0, 0, 0) : (row < 2.5 ? float4(0, 3, 0, 0.6) : float4(0, 0, 0, 0))); }
@@ -758,24 +758,32 @@ GHMPB_Spec ghmpb_filmSpec(float3 E, float envOcc, float3 Ng, float3 P, GHMPB_Fil
 	float ser = saturate(f.serum);
 	float4 m0 = ghmpb_mat(0.0, 0.0);
 	float soakF = m0.x * ghmpb_matFresh(m0.w) * (1.0 - ser);
+#if GHMPB_WORLD
+	float4 m4s = ghmpb_mat(4.0, 0.0);
+	float porS = saturate(m4s.x);
+	float dryRTarget = m4s.z > 0.01 ? clamp(m4s.z, 0.18, 0.94) : lerp(0.22, 0.85, soakF);
+	float drySpecMask = 1.0 - 0.88 * max(soakF, porS);
+#else
+	float dryRTarget = lerp(0.22, 0.80, soakF);
+	float drySpecMask = 1.0 - 0.85 * soakF;
+#endif
 	float dryC = (1.0 - exp(-sL * 6.0)) * (1.0 - 0.75 * crack);
 	float wetSpec = wet * (1.0 - 0.55 * fabric * saturate(1.0 - hL / 0.5));    // soaked cloth is dull, pooled blood on it is not
-	float drySpec = (1.0 - wet) * dryC * (1.0 - 0.85 * soakF);                  // the crust is a dielectric too (none soaked in)
+	float drySpec = (1.0 - wet) * dryC * drySpecMask;                           // porous surfaces dry matte; non-porous satin-glossy
 	wetSpec = max(wetSpec, ser * 0.22);                                        // (1.26.9c: dried serum only a faint sheen, was 0.8 - a bright line)
 	float specW = wetSpec + drySpec;
 	float F0s = lerp(GHMPB_F0_DRY, GHMPB_F0_WETC, wet);
 	// roughness: the free surface of a liquid has no micro roughness of its own - a pool levels whatever is under it into a
 	// mirror; a thin film still follows the micro relief of skin, stone or cloth. Gelled blood keeps a glossy, faintly
-	// satin skin (clotted blood still looks wet). A dried crust: glassy where it was thick (a dried pool is a glossy
-	// black-red sheet), matte on thin smears and where it soaked in
-	float rLiquid = lerp(0.32, 0.03, saturate(wv));
+	// satin skin (clotted blood still looks wet). A dried crust: satin-glossy on non-porous (0.18..0.28), matte on porous (0.82..0.94)!
+	float rLiquid = lerp(0.32, 0.035, saturate(wv));
 #if GHMPB_WORLD
 	float rough = lerp(max(roughSub, 0.12), rLiquid, smoothstep(0.02, 0.2, hL * wv));
 #else
 	float rough = lerp(max(roughSub, 0.12), rLiquid, smoothstep(0.01, 0.12, hL * wv));
 #endif
-	rough = lerp(rough, 0.13, gel * saturate(hL / 0.05));
-	float rDry = lerp(lerp(0.6, 0.22, smoothstep(0.1, 0.8, sL)), 0.8, soakF);
+	rough = lerp(rough, 0.15, gel * saturate(hL / 0.05));
+	float rDry = lerp(lerp(0.6, dryRTarget, smoothstep(0.1, 0.8, sL)), max(dryRTarget, 0.82), soakF);
 	rough = lerp(lerp(roughSub, rDry, dryC), rough, wet);
 	rough = lerp(rough, 0.75, fabric * saturate(1.0 - hL / 0.4));
 	rough = lerp(rough, 0.035, ghmpb_frostAt(w3s) * wet * 0.85);               // frozen: a glassy glaze of ice
@@ -881,32 +889,16 @@ GHMPB_Spec ghmpb_filmSpec(float3 E, float envOcc, float3 Ng, float3 P, GHMPB_Fil
 		spec += rimS * rimG;
 	}
 #endif
-	// Shine setting (ghmpb_reflections, 1 = physically correct): the highlights as well as the reflections (1.20.0)
-#ifndef GHMPB_MOVESHINE
-#define GHMPB_MOVESHINE 1
-#endif
-#if GHMPB_WORLD && !GHMPB_STATIC && GHMPB_MOVESHINE
-	// (1.26.9d) blood that is moving - running, a pool spreading on, the ring wave a drop sends out, the welling where a
-	// body bleeds in - is a fresh, glossy liquid surface: its shine rises with the flow (up to 8x at 2 cm/s, close to the
-	// physical value at the default Shine), so the moving surface and its ripples read, while a settled pool keeps the
-	// deep, matt look of G.SHADER_COMP.refl
-	float mvS = 7.0 * saturate(f.flowSpeed * 0.5);
-#else
-	float mvS = 0.0;
-#endif
-	// (1.26.10) and fresh blood is a liquid however still it lies: its highlights shine more (ghmpb_freshShine, from "Fresh
-	// blood wetness": 4x at the default) until it gels; the reflection of the surroundings (o.Fr below) takes only 30 % of
-	// that - at full strength the blurred probe and the screen's floor beyond the pool laid a milky grey veil over fresh
-	// pools. Together with the flow at most 8x
+	// (2.1.0) White leak blob fix: NEVER amplify Fresnel / env reflections by 8x on flowing/leaking pixels (mvS removed!)
+	// Keep physical Fresnel (rSEnv <= 1.0) so (1 - Fr) never erases red blood and envC * Fr never paints a white blob.
 	float frW = wet * (1.0 - cf);
-	float rS = ghmpb_reflScale() * min(1.0 + (ghmpb_freshShine() + mvS) * frW, 8.0);
+	float rS = min(ghmpb_reflScale() * (1.0 + ghmpb_freshShine() * frW), 2.5);
 #if GHMPB_SHARP
-	rS = max(rS, ghmpb_sharpScale(frW));     // (1.26.12) highlights at least at the sharp level
+	rS = min(max(rS, ghmpb_sharpScale(frW)), 2.5);     // (1.26.12) highlights near physical strength, capped cleanly
 #endif
 	spec *= specW * rS;
-	// (rS from here on the reflection's: worked out now, so the flow and fresh factors are not kept to the end - that ran
-	// the shader out of temp registers)
-	rS = ghmpb_reflScale() * min(1.0 + (0.3 * ghmpb_freshShine() + mvS) * frW, 8.0);
+	// Environment reflection weight strictly capped <= 1.0 (physical F0 = 0.027..0.042)
+	rS = min(ghmpb_reflScale() * (1.0 + 0.30 * ghmpb_freshShine() * frW), 1.0);
 	// ice crystals poking through thin blood glint in the sun / key light (snow, ice): a few cells, each its own facet
 	float spark = ghmpb_mat(1.0, 0.3).y;
 	[branch] if (max(spark, ghmpb_frostAt(w3s)) > 0.0)

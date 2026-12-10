@@ -6,7 +6,7 @@ local function Norm(name) return string.lower(string.gsub(name or "", "\\", "/")
 B.Norm = Norm
 
 local SKIP = bit.bor(0x2, 0x4, 0x80, 0x100, 0x200, 0x40)
-local BUDGET = 0.004
+local BUDGET = 0.0012
 
 local function Reader()
 	local map = game.GetMap()
@@ -106,7 +106,7 @@ local function Reader()
 		if i % 256 == 0 then tick() end
 	end
 	f:Close()
-	B.byTex, B.faces, B.version = byTex, n, version
+	B.byTex, B.faces, B.version, B.gridCache = byTex, n, version, {}
 end
 
 function B.Start()
@@ -123,27 +123,130 @@ function B.Start()
 		if not ok then B.state = "failed" B.err = tostring(err) B.co = nil hook.Remove("Think", "ghmpb_bsptex") end
 	end)
 end
-hook.Add("InitPostEntity", "ghmpb_bsptex", function() B.state, B.byTex, B.co = nil, nil, nil end)
+hook.Add("InitPostEntity", "ghmpb_bsptex", function() B.state, B.byTex, B.co, B.gridCache = nil, nil, nil, nil end)
 
-function B.Lookup(pos, n, texName)
-	if B.state ~= "ready" or not B.byTex then return nil end
-	local list = B.byTex[Norm(texName)]
-	if not list then return nil end
-	local best, bs
-	local px, py, pz = pos.x, pos.y, pos.z
+local floor, min, max, abs = math.floor, math.min, math.max, math.abs
+local CELL_SIZE = 256
+local CELL_PAD = 48
+
+local function CellKey(cx, cy, cz)
+	if cx < -512 then cx = -512 elseif cx > 511 then cx = 511 end
+	if cy < -512 then cy = -512 elseif cy > 511 then cy = 511 end
+	if cz < -512 then cz = -512 elseif cz > 511 then cz = 511 end
+	return (cx + 512) * 1024 * 1024 + (cy + 512) * 1024 + (cz + 512)
+end
+
+local function FaceAABB(fc)
+	if fc.disp or (fc.s0 <= 0 and fc.s1 <= 0) then return nil end
+	local pl, ti = fc.pl, fc.ti
+	local l0, l1 = ti.l0, ti.l1
+	local a1, a2, a3, r1 = pl[1], pl[2], pl[3], pl[4]
+	local b1, b2, b3 = l0[1], l0[2], l0[3]
+	local c1, c2, c3 = l1[1], l1[2], l1[3]
+	local c00 = b2 * c3 - b3 * c2
+	local c01 = c2 * a3 - c3 * a2
+	local c02 = a2 * b3 - a3 * b2
+	local c10 = b3 * c1 - b1 * c3
+	local c11 = c3 * a1 - c1 * a3
+	local c12 = a3 * b1 - a1 * b3
+	local c20 = b1 * c2 - b2 * c1
+	local c21 = c1 * a2 - c2 * a1
+	local c22 = a1 * b2 - a2 * b1
+	local det = a1 * c00 + a2 * c10 + a3 * c20
+	if abs(det) < 1e-7 then return nil end
+	local inv = 1 / det
+	local u0, v0 = fc.m0 - l0[4], fc.m1 - l1[4]
+	local x0 = (c00 * r1 + c01 * u0 + c02 * v0) * inv
+	local y0 = (c10 * r1 + c11 * u0 + c12 * v0) * inv
+	local z0 = (c20 * r1 + c21 * u0 + c22 * v0) * inv
+	local dux, duy, duz = c01 * fc.s0 * inv, c11 * fc.s0 * inv, c21 * fc.s0 * inv
+	local dvx, dvy, dvz = c02 * fc.s1 * inv, c12 * fc.s1 * inv, c22 * fc.s1 * inv
+	return x0 + min(0, dux) + min(0, dvx) - 4, x0 + max(0, dux) + max(0, dvx) + 4,
+		y0 + min(0, duy) + min(0, dvy) - 4, y0 + max(0, duy) + max(0, dvy) + 4,
+		z0 + min(0, duz) + min(0, dvz) - 4, z0 + max(0, duz) + max(0, dvz) + 4
+end
+
+local function BuildGrid(list)
+	local cells = {}
+	local fallback = {}
+	for k = 1, #list do
+		local fc = list[k]
+		local x0, x1, y0, y1, z0, z1 = FaceAABB(fc)
+		if not x0 then
+			fallback[#fallback + 1] = fc
+		else
+			local cx0, cx1 = floor(x0 / CELL_SIZE), floor(x1 / CELL_SIZE)
+			local cy0, cy1 = floor(y0 / CELL_SIZE), floor(y1 / CELL_SIZE)
+			local cz0, cz1 = floor(z0 / CELL_SIZE), floor(z1 / CELL_SIZE)
+			if (cx1 - cx0 + 1) * (cy1 - cy0 + 1) * (cz1 - cz0 + 1) > 128 then
+				fallback[#fallback + 1] = fc
+			else
+				for cx = cx0, cx1 do
+					for cy = cy0, cy1 do
+						for cz = cz0, cz1 do
+							local key = CellKey(cx, cy, cz)
+							local bucket = cells[key]
+							if not bucket then bucket = {} cells[key] = bucket end
+							bucket[#bucket + 1] = fc
+						end
+					end
+				end
+			end
+		end
+	end
+	return { cells = cells, fallback = fallback }
+end
+
+local function EvalList(list, px, py, pz, nx, ny, nz, best, bs)
 	for k = 1, #list do
 		local fc = list[k]
 		local pl = fc.pl
-		local dn = pl[1] * n.x + pl[2] * n.y + pl[3] * n.z
-		local dd = math.abs(pl[1] * px + pl[2] * py + pl[3] * pz - pl[4])
+		local dn = pl[1] * nx + pl[2] * ny + pl[3] * nz
+		local dd = abs(pl[1] * px + pl[2] * py + pl[3] * pz - pl[4])
 		if (fc.disp and dn > 0.2) or (not fc.disp and dn > 0.95 and dd < 4) then
 			local ti = fc.ti
 			local l0, l1 = ti.l0, ti.l1
 			local a = l0[1] * px + l0[2] * py + l0[3] * pz + l0[4] - fc.m0
 			local b = l1[1] * px + l1[2] * py + l1[3] * pz + l1[4] - fc.m1
-			local out = (fc.s0 > 0 or fc.s1 > 0) and (math.max(0, -a, a - fc.s0) * ti.lu0 + math.max(0, -b, b - fc.s1) * ti.lu1) or 8
+			local out = (fc.s0 > 0 or fc.s1 > 0) and (max(0, -a, a - fc.s0) * ti.lu0 + max(0, -b, b - fc.s1) * ti.lu1) or 8
 			local score = out + (fc.disp and 0 or dd)
 			if not bs or score < bs then best, bs = fc, score end
+		end
+	end
+	return best, bs
+end
+
+function B.Lookup(pos, n, texName)
+	if B.state ~= "ready" or not B.byTex then return nil end
+	local norm = Norm(texName)
+	local list = B.byTex[norm]
+	if not list then return nil end
+	local px, py, pz = pos.x, pos.y, pos.z
+	local nx, ny, nz = n.x, n.y, n.z
+	local best, bs
+	if #list <= 16 then
+		best, bs = EvalList(list, px, py, pz, nx, ny, nz, nil, nil)
+	else
+		B.gridCache = B.gridCache or {}
+		local g = B.gridCache[norm]
+		if not g then
+			g = BuildGrid(list)
+			B.gridCache[norm] = g
+		end
+		local cells = g.cells
+		local qx0, qx1 = floor((px - CELL_PAD) / CELL_SIZE), floor((px + CELL_PAD) / CELL_SIZE)
+		local qy0, qy1 = floor((py - CELL_PAD) / CELL_SIZE), floor((py + CELL_PAD) / CELL_SIZE)
+		local qz0, qz1 = floor((pz - CELL_PAD) / CELL_SIZE), floor((pz + CELL_PAD) / CELL_SIZE)
+		for cx = qx0, qx1 do
+			for cy = qy0, qy1 do
+				for cz = qz0, qz1 do
+					local bucket = cells[CellKey(cx, cy, cz)]
+					if bucket then best, bs = EvalList(bucket, px, py, pz, nx, ny, nz, best, bs) end
+				end
+			end
+		end
+		if #g.fallback > 0 then
+			best, bs = EvalList(g.fallback, px, py, pz, nx, ny, nz, best, bs)
 		end
 	end
 	if not best or bs > 48 then return nil end

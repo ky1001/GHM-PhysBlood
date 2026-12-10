@@ -315,6 +315,26 @@ function H.Update()
 	local now = CurTime()
 	if now < (H.next or 0) then return end
 	H.next = now + TICK * (G.Gov and G.Gov.TickMul() or 1)
+	local hasActive = false
+	local domains = G.Entities and G.Entities.domains
+	for e, st in pairs(H.state) do
+		if not IsValid(e) then
+			H.state[e] = nil
+		else
+			local d = domains and domains[e]
+			if d and d.wet and next(d.wet) ~= nil then
+				hasActive = true
+			else
+				for _, hs in pairs(st.hands) do
+					if hs.contact then hasActive = true break end
+				end
+			end
+		end
+	end
+	if not hasActive and G.HasAnyBlood and not G.HasAnyBlood() then
+		if #list > 0 then list = {} end
+		return
+	end
 	C.Grid(now)
 	local list = Bodies(now)
 	local function run(e)

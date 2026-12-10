@@ -209,6 +209,8 @@ local function Move(ent, d, ps, part, p, cp, n, seg, L, R, tr, speed, st)
 		local wipe = ps.live and 0.35 or 0.24
 		if ps.live then
 			S.Impact(cp, n, seg, R * 0.85, h, 4, 0, speed, wipe, tr, oxy, btype)
+			-- (2.1.0) Ragdoll limbs dragging through a live pool carve a smooth furrow + directional smudge into s.dent
+			if S.DragDent then S.DragDent(cp, n, seg, R * 0.85, speed) end
 			SM.stats.pushes = SM.stats.pushes + 1
 		end
 		if G.cv.pickup:GetBool() and (ps.frost or 0) < 0.7 then
@@ -217,7 +219,10 @@ local function Move(ent, d, ps, part, p, cp, n, seg, L, R, tr, speed, st)
 			if pick > 8 then
 				G.Entities.Impact(ent, p - n * (R * 0.6), -n, vector_origin, R * 0.9, pick, 1, 0, 1, 0, part.bone, { btype = ps.btype, oxy = ps.oxy })
 				local dom = G.Entities.domains and G.Entities.domains[ent]
-				if dom then SM.AddWet(dom, ent, part.bone, p, pick * 0.55, dom.btype and ps.btype and ps.btype ~= dom.btype) end
+				if dom then
+					dom.pickedUp = true
+					SM.AddWet(dom, ent, part.bone, p, pick * 0.55, dom.btype and ps.btype and ps.btype ~= dom.btype)
+				end
 				SM.stats.pickups = SM.stats.pickups + 1
 			end
 		end
@@ -275,14 +280,18 @@ local function Part(ent, d, st, part, now, dt, scale)
 				G.Entities.Impact(ent, p - n * (R * 0.6), -n, vector_origin, R, math.min(out * 0.15, 800), 1, 0, 1, 0.2, part.bone, { btype = ps.fall.btype })
 			end
 		elseif (slam or into > 110) and wet > 40 and G.cv.smearamt:GetFloat() > 0 then
-			local seg = -vt * 0.03
-			local vol = math.min(wet * 0.2, 300 * G.cv.smearamt:GetFloat())
-			local settling = st.born and now - st.born < SETTLE_T
-			-- (a fresh corpse hitting the floor presses its blood out into the pool that is forming: no smear print)
-			G.Surfaces.Impact(cp, n, settling and vector_origin or seg, settling and math.min(R * 0.42, 1.35) or R * 0.8, vol, settling and 1 or 3, 0, 1, settling and 0 or 0.4, tr,
-				d.oxy or 0.7, SM.PartType(d, part.key))
-			d.wet[part.key] = wet - vol
-			SM.stats.smears = SM.stats.smears + 1
+			-- (2.1.0) Only transfer a landing smear when the contacting bone has real wound/picked-up wetness,
+			-- and NEVER convert a landing smear into a kind = 1 floor pool!
+			local wb = G.Wounds and G.Wounds.bodies and G.Wounds.bodies[ent]
+			local hasWound = wb and wb.wounds and #wb.wounds > 0
+			if hasWound or (d and d.pickedUp) then
+				local seg = -vt * 0.03
+				local vol = math.min(wet * 0.2, 300 * G.cv.smearamt:GetFloat())
+				G.Surfaces.Impact(cp, n, seg, R * 0.8, vol, 3, 0, 1, 0.4, tr,
+					d.oxy or 0.7, SM.PartType(d, part.key))
+				d.wet[part.key] = wet - vol
+				SM.stats.smears = SM.stats.smears + 1
+			end
 		end
 		ps.last, ps.lastN = cp, n
 	end
@@ -353,6 +362,16 @@ function SM.Update()
 	local now = CurTime()
 	if now < (SM.next or 0) then return end
 	SM.next = now + TICK * (G.Gov and G.Gov.TickMul() or 1)
+	local hasWet = false
+	local domains = G.Entities and G.Entities.domains
+	for e in pairs(SM.state) do
+		if not IsValid(e) then
+			SM.state[e] = nil
+		elseif domains and domains[e] and domains[e].wet and next(domains[e].wet) ~= nil then
+			hasWet = true
+		end
+	end
+	if not hasWet and G.HasAnyBlood and not G.HasAnyBlood() then return end
 	local eye = EyePos()
 	local cands, seen = {}, {}
 	local function add(e)

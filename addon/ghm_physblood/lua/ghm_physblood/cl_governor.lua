@@ -5,18 +5,20 @@ V.p = V.p or 0
 local nextT = 0
 
 local function BloodLoad()
+	if G.HasAnyBlood and not G.HasAnyBlood() then return false end
 	local P = G.Prof
-	local live = P.cavg["bodies live"] or 0
-	local steps = P.cavg["world patch steps"] or 0
+	local live = (G.Entities and next(G.Entities.domains) ~= nil) and (P.cavg["bodies live"] or 0) or 0
+	local steps = (G.Surfaces and next(G.Surfaces.patches) ~= nil) and (P.cavg["world patch steps"] or 0) or 0
 	local drops = P.cavg["drops flying"] or 0
-	return live >= 2 or steps >= 12 or drops >= 150
+	local visPatches = (P.cavg["world live drawn"] or 0) + (P.cavg["world old drawn"] or 0)
+	return live >= 1 or steps >= 4 or drops >= 80 or visPatches >= 4
 end
 
 function V.Update()
 	if G.Battle then G.Battle.Update() end
 	local now = RealTime()
 	if now < nextT then return end
-	nextT = now + 0.5
+	nextT = now + 0.35
 	if not G.cv.perfadapt:GetBool() then V.p = 0 return end
 	if V.force then V.p = V.force return end
 	if system.HasFocus and not system.HasFocus() and not V.ignoreFocus then return end
@@ -24,25 +26,29 @@ function V.Update()
 	local fm = GetConVar("fps_max")
 	local cap = fm and fm:GetFloat() or 0
 	if cap > 0 then target = math.max(target, 1000 / cap) end
-	local ft = G.Prof.frame.avg
+	local P = G.Prof
+	local ft = P.frame.avg
 	local p = V.p
-	local own = G.Prof.avg["=total"] or 0
-	-- (1.26.13) the blood's own share counted only its Lua time. Most of its cost is on the graphics card - the world squares'
-	-- simulation steps (a 512 x 512 square, 45 times a second, each) - so a frame slowed by many pools never raised the
-	-- pressure, and nothing was cut. Millions of simulated texels a frame count as the blood's share too.
-	local texM = G.Prof.cavg["world texels stepped (M)"] or 0
-	if ft > target * 1.08 and BloodLoad() and (own > math.max(1.5, ft * 0.08) or texM >= 1.5) then
-		p = p + math.Clamp((ft / target - 1) * 0.2, 0.03, 0.15)
+	local own = P.avg["=total"] or 0
+	-- (2.1.0) include world sim + body sim + dent/nrm aux texels, calibrated for 256^2 patches (0.35M texels/frame)
+	-- and fix inverted ft * 0.08 threshold so severe GPU frame drops engage adaptive scaling reliably.
+	local hasPatches = G.Surfaces and next(G.Surfaces.patches) ~= nil
+	local hasDoms = G.Entities and next(G.Entities.domains) ~= nil
+	local texM = (hasPatches and ((P.cavg["world texels stepped (M)"] or 0) + (P.cavg["world aux texels (M)"] or 0)) or 0)
+		+ (hasDoms and (P.cavg["body texels stepped (M)"] or 0) or 0)
+	local hasLoad = BloodLoad()
+	if ft > target * 1.08 and hasLoad and (own > 1.0 or texM >= 0.25 or ft > 20) then
+		p = p + math.Clamp((ft / target - 1) * 0.28, 0.04, 0.22)
 	elseif ft < target * 0.85 then
-		p = p - 0.04
+		p = p - 0.05
 	elseif ft <= target * 1.03 then
 		-- (1.26.8) the frame meets the target: the pressure comes down. With the frame rate locked (fps_max, vsync) at the
 		-- target the frame can't get 15 % faster than it, so the pressure only ever went up and stayed there: blood settled
 		-- and dried three times sooner, the world simulation ran at half its rate and every detail level was cut, at a
 		-- steady 60 fps (GHM: "the new version looks horrible", ghmpb_prof: pressure 0.5-1.0 at 59-60 fps)
 		p = p - 0.06
-	elseif not BloodLoad() then
-		p = p - 0.02
+	elseif not hasLoad then
+		p = p - 0.04
 	end
 	V.p = math.Clamp(p, 0, 1)
 end
@@ -73,47 +79,64 @@ local function PosLoad(pos)
 	return Pl(dist, seen)
 end
 V.rbMs = V.rbMs or 0
--- (1.26.8) back to 1.26.7 (0.3-1.5 s): reading back brings the blood running off bodies and over the edges of walls and
--- floors, and the colour of the surfaces under new blood; read every 4-6 s these came in late, coarse steps
+-- (2.1.3) base 0.65 s scaling to 2.0 s under pressure to reduce GPU CapturePixels() stalls while keeping outflow responsive
 function V.ReadbackInterval()
-	return math.Clamp(0.3 + 0.6 * Pg(0.3), V.rbMs * 0.05, 1.5)
+	return math.Clamp(0.65 + 1.35 * Pg(0.7), V.rbMs * 0.06, 2.2)
+end
+
+function V.Pressure()
+	return math.max(V.p or 0, Bt() * 0.5)
+end
+
+function V.VatDropCap()
+	local p = V.Pressure()
+	if p >= 0.70 then return 0 end
+	if p >= 0.45 then return 16 end
+	if p >= 0.20 then return 72 end
+	return 220
+end
+
+function V.TwoPassDist()
+	local p = V.Pressure()
+	if p >= 0.60 then return 0 end
+	if p > 0.30 then return 350 end
+	return 750
 end
 
 function V.BodySimHz(hz, dist, seen, d)
 	local p = Pl(dist, seen)
 	if p <= 0 then return hz end
-	local k = 1 - p * (dist > 700 and 0.75 or 0.45)
-	if not seen then k = k * (1 - 0.5 * p) end
-	return math.max(hz * k, 5)
+	local k = 1 - p * (dist > 700 and 0.85 or 0.72)
+	if not seen then k = k * (1 - 0.6 * p) end
+	return math.max(hz * k, 4)
 end
 
 function V.BodyForceHz(rate, dist, seen)
 	local p = Pl(dist, seen)
 	if p <= 0 then return rate end
-	return math.max(rate * (1 - 0.6 * p), 0.5)
+	return math.max(rate * (1 - 0.80 * p), 0.5)
 end
 
--- (1.26.8) back to 1.26.7: the longer steps of the fifth pass made the blood on walls and floors run in coarse steps
--- (GHM: "i want the bleeding physics on surfaces smoother")
-function V.WorldStepMul() return 1 + 1.5 * Pg(0.4) end
+-- (2.1.3) full 30 Hz when FPS holds (V.p == 0), gracefully shedding down to ~8.5 Hz under heavy GPU load
+function V.WorldStepMul() return 1 + 2.5 * Pg(0.6) end
 
 function V.SettleMul(dist, seen)
-	if dist then return 1 - 0.7 * Pl(dist, seen) end
-	return 1 - 0.7 * Pg(0.4)
+	if dist then return 1 - 0.72 * Pl(dist, seen) end
+	return 1 - 0.72 * Pg(0.5)
 end
 
-function V.LiveCap(cap) return math.max(math.min(cap, 6), math.floor(cap * (1 - 0.45 * Pg(0.8)) + 0.5)) end
+function V.LiveCap(cap) return math.max(math.min(cap, 3), math.floor(cap * (1 - 0.65 * Pg(0.8)) + 0.5)) end
 
-function V.TraceMs() return 3 - 1.8 * V.p end
+function V.TraceMs() return 2.5 - 1.7 * V.p end
 
-function V.BedMul() return 1 - 0.6 * Pg(0.6) end
+function V.BedMul() return 1 - 0.65 * Pg(0.6) end
 
 function V.TickMul() return 1 + Pg(0.5) end
 
-function V.EmitMul(pos) return (1 + 1.2 * PosLoad(pos)) * (G.Particles and G.Particles.Thin and G.Particles.Thin() or 1) end
+function V.EmitMul(pos) return (1 + 2.2 * PosLoad(pos)) * (G.Particles and G.Particles.Thin and G.Particles.Thin() or 1) end
 
--- (1.26.8) and in a big fight too (it followed the frame rate only)
-function V.DropCap(cap) return math.max(200, math.floor(cap * (1 - 0.5 * math.max(V.p, Bt() * 0.6)))) end
+-- (2.1.3) tighter drop cap under load so pure-Lua particle traces stay sub-millisecond
+function V.DropCap(cap) return math.max(120, math.floor(cap * (1 - 0.70 * math.max(V.p, Bt() * 0.6)))) end
 
 function V.Pressed() return V.p > 0.1 or Bt() > 0.2 end
 
@@ -124,8 +147,8 @@ function V.WoundTickMul(ent)
 	local seen = IsValid(ent) and U.InView(ent, 24)
 	local p = Pl(dist, seen)
 	if p <= 0 then return 1 end
-	if dist < 700 and seen then return 1 + 0.6 * p end
-	return 1 + 2 * p
+	if dist < 700 and seen then return 1 + 1.5 * p end
+	return 1 + 3.0 * p
 end
 
 function V.Describe()

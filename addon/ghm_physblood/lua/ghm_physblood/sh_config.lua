@@ -89,7 +89,8 @@ if CLIENT then
 		gloss        = C("ghmpb_gloss", "1", "Gloss: how sharp the shine of wet blood is (higher = a crisper mirror, lower = a softer sheen)", 0.2, 3),
 		normaldepth  = C("ghmpb_normal_depth", "1.6", "Strength of the film relief (dynamic normals)", 0, 6),
 		reflect      = C("ghmpb_reflections", "1", "Shine: strength of the reflections and highlights on blood (1 = physically correct)", 0, 3),
-		surfaceenh   = C("ghmpb_surface_enhanced", "1", "Enhanced two-pass world blood surface shader (liquid-lens meniscus refraction, sun/flashlight rim caustics, dual-scale ripples, 3D bubble domes, full world meniscus glints and 6-step SSR; 0 = classic single-pass surface shader)", 0, 1),
+		surfaceenh   = C("ghmpb_surface_enhanced", "1", "Enhanced two-pass world blood surface shader (dynamic fluid normals, footprint dents, porous capillary soaking, meniscus refraction, caustics & tamed SSR; 0 = classic single-pass surface shader)", 0, 1),
+		wallshader   = C("ghmpb_wall_shader", "1", "Per-pixel wet-to-dry PBR wall blood shader for CRB splats (normals, wall bump bleed-through, specular highlights & porous soaking; 0 = legacy flat Modulate)", 0, 1),
 		poollook     = C("ghmpb_pool_look", "1", "Wetness: how wet fresh blood looks (1 = physical; higher = even thin smears read as liquid, lower = tacky and dull)", 0, 2),
 		freshwet     = C("ghmpb_fresh_wet", "2.5", "Fresh blood wetness: how much wetter blood looks while it is fresh - it shines more (4x at 2.5) and thin films, splatter and runs read as liquid, until the blood gels (1 = only the Wetness and Shine settings)", 1, 3),
 		froth        = C("ghmpb_froth", "1", "Froth on fresh blood: lung blood, bright spurts and hard impacts bring bubbles that float with the pool and burst over a minute (0 = none)", 0, 2),
@@ -410,7 +411,7 @@ G.CLOT_VISC, G.CLOT_PIN = 30, 4
 
 G.Surface = {
 	skin    = { rough = 0.35, mu = 0.045, pin = 0.34, hret = 0.024, hdry = 0.003, lift = 0.13, liftk = 4.5, kabs = 0.00, cap = 1.0, pressPin = 1.5, fabric = 0.0 },
-	cloth   = { rough = 0.52, mu = 0.18, pin = 0.65, hret = 0.045, hdry = 0.003, lift = 0.28, liftk = 2.6, kabs = 0.42, cap = 1.2, pressPin = 1.5, fabric = 1.0 },
+	cloth   = { rough = 0.46, mu = 0.072, pin = 0.40, hret = 0.026, hdry = 0.003, lift = 0.16, liftk = 3.8, kabs = 0.14, cap = 1.05, pressPin = 1.5, fabric = 0.55 },
 	metal   = { rough = 0.10, mu = 0.06, pin = 0.22, hret = 0.025, hdry = 0.003, lift = 0.35, liftk = 3.5, kabs = 0.00, cap = 1.0, pressPin = 1.5, fabric = 0.0 },
 	sealed  = { rough = 0.25, mu = 0.06, pin = 0.35, hret = 0.040, hdry = 0.003, lift = 0.45, liftk = 3.0, kabs = 0.00, cap = 1.0, pressPin = 1.5, fabric = 0.0 },
 	stone   = { rough = 0.85, mu = 0.09, pin = 0.50, hret = 0.050, hdry = 0.003, lift = 0.45, liftk = 3.0, kabs = 0.012, cap = 0.12, pressPin = 1.5, fabric = 0.12 },
@@ -439,31 +440,52 @@ G.SurfaceMatId = {
 }
 
 G.SurfaceMatDefaults = { soak = 0, dilute = 1, scat = 1, brown = 1, crack = 1, spark = 0, sink = 0, haloT = 0, halo = 0, haloR = 3,
-	grain = 0, grainF = 0.6, grainK = 0, relief = 0.04 }
+	grain = 0, grainF = 0.6, grainK = 0, relief = 0.04,
+	porosity = 0, wickSpeed = 0, dryRough = 0.24, wickWidth = 0,
+	wickTintR = 0.54, wickTintG = 0.13, wickTintB = 0.07, wickStrength = 0 }
 G.SurfaceRelief = { [1] = 0.08, [2] = 0.14, [3] = 0.02, [4] = 0.06, [5] = 0.16, [6] = 0.14, [7] = 0.01, [8] = 0.03, [9] = 0.05,
 	[10] = 0.12, [11] = 0.06, [12] = 0.04, [13] = 0.14, [14] = 0.18, [15] = 0.16, [16] = 0.15, [17] = 0.08 }
 G.SurfaceMatParams = {
-	[1] = { soak = 0.6, brown = 0.8, crack = 0.3, halo = 0.45, haloR = 3, grain = 0.14, grainF = 0.3 },
-	[2] = { soak = 0.2, crack = 0.7, halo = 0.2, haloR = 2, grain = 0.1, grainF = 0.5 },
-	[3] = { crack = 1.3 },
-	[4] = { soak = 0.55, crack = 0.3, halo = 0.45, haloR = 3, grain = 0.15, grainF = 0.3 },
-	[5] = { soak = 0.8, scat = 0.8, crack = 0.15, halo = 0.6, haloR = 4, grain = 0.3, grainF = 0.25 },
-	[6] = { soak = 0.85, crack = 0, halo = 0.5, haloT = 2, haloR = 4, grain = 0.2, grainF = 0.45 },
-	[7] = { crack = 1.4 },
-	[8] = { crack = 1.0, brown = 0.4, spark = 0.4 },
-	[9] = { crack = 0.8 },
-	[10] = { soak = 0.7, crack = 0.2, halo = 0.4, haloR = 3, grain = 0.12, grainF = 0.3 },
-	[11] = { soak = 0.65, crack = 0.2, halo = 0.7, haloT = 2, haloR = 5, grain = 0.1, grainF = 0.4 },
-	[12] = { soak = 0.9, crack = 0, halo = 0.9, haloT = 2, haloR = 6, grain = 0.12, grainF = 0.5 },
-	[13] = { soak = 0.85, scat = 1.4, crack = 0, halo = 0.55, haloR = 3, grain = 0.4, grainF = 0.45 },
-	[14] = { soak = 0.4, crack = 0.2, halo = 0.3, haloR = 3, grain = 0.7, grainF = 0.18, grainK = 1 },
-	[15] = { soak = 0.5, crack = 0, halo = 0.2, haloR = 3, grain = 0.65, grainF = 0.5, grainK = 2 },
+	[0]  = { porosity = 0.00, wickSpeed = 0.00, dryRough = 0.24 }, -- sealed / tile / plastic
+	[1]  = { soak = 0.6, brown = 0.8, crack = 0.3, halo = 0.45, haloR = 3, grain = 0.14, grainF = 0.3,
+	         porosity = 0.68, wickSpeed = 0.55, dryRough = 0.88, wickTintR = 0.54, wickTintG = 0.13, wickTintB = 0.07, wickStrength = 0.78 }, -- concrete
+	[2]  = { soak = 0.2, crack = 0.7, halo = 0.2, haloR = 2, grain = 0.1, grainF = 0.5,
+	         porosity = 0.25, wickSpeed = 0.22, dryRough = 0.72, wickTintR = 0.52, wickTintG = 0.14, wickTintB = 0.08, wickStrength = 0.42 }, -- stone
+	[3]  = { crack = 1.3, porosity = 0.00, wickSpeed = 0.00, dryRough = 0.20 }, -- metal
+	[4]  = { soak = 0.55, crack = 0.3, halo = 0.45, haloR = 3, grain = 0.15, grainF = 0.3,
+	         porosity = 0.62, wickSpeed = 0.50, dryRough = 0.84, wickTintR = 0.52, wickTintG = 0.14, wickTintB = 0.07, wickStrength = 0.74 }, -- wood
+	[5]  = { soak = 0.8, scat = 0.8, crack = 0.15, halo = 0.6, haloR = 4, grain = 0.3, grainF = 0.25,
+	         porosity = 0.85, wickSpeed = 0.82, dryRough = 0.94, wickTintR = 0.48, wickTintG = 0.12, wickTintB = 0.06, wickStrength = 0.86 }, -- soil / dirt
+	[6]  = { soak = 0.85, crack = 0, halo = 0.5, haloT = 2, haloR = 4, grain = 0.2, grainF = 0.45,
+	         porosity = 0.92, wickSpeed = 0.95, dryRough = 0.94, wickTintR = 0.58, wickTintG = 0.11, wickTintB = 0.07, wickStrength = 0.92 }, -- carpet / cloth
+	[7]  = { crack = 1.4, porosity = 0.00, wickSpeed = 0.00, dryRough = 0.18 }, -- glass
+	[8]  = { crack = 1.0, brown = 0.4, spark = 0.4, porosity = 0.00, wickSpeed = 0.00, dryRough = 0.18 }, -- ice
+	[9]  = { crack = 0.8, porosity = 0.00, wickSpeed = 0.00, dryRough = 0.28 }, -- rubber
+	[10] = { soak = 0.7, crack = 0.2, halo = 0.4, haloR = 3, grain = 0.12, grainF = 0.3,
+	         porosity = 0.75, wickSpeed = 0.65, dryRough = 0.90, wickTintR = 0.54, wickTintG = 0.13, wickTintB = 0.07, wickStrength = 0.82 }, -- brick
+	[11] = { soak = 0.65, crack = 0.2, halo = 0.7, haloT = 2, haloR = 5, grain = 0.1, grainF = 0.4,
+	         porosity = 0.72, wickSpeed = 0.68, dryRough = 0.90, wickTintR = 0.56, wickTintG = 0.14, wickTintB = 0.08, wickStrength = 0.80 }, -- plaster
+	[12] = { soak = 0.9, crack = 0, halo = 0.9, haloT = 2, haloR = 6, grain = 0.12, grainF = 0.5,
+	         porosity = 0.95, wickSpeed = 1.00, dryRough = 0.92, wickTintR = 0.58, wickTintG = 0.15, wickTintB = 0.08, wickStrength = 0.95 }, -- paper
+	[13] = { soak = 0.85, scat = 1.4, crack = 0, halo = 0.55, haloR = 3, grain = 0.4, grainF = 0.45,
+	         porosity = 0.88, wickSpeed = 0.90, dryRough = 0.94, wickTintR = 0.52, wickTintG = 0.14, wickTintB = 0.07, wickStrength = 0.88 }, -- sand
+	[14] = { soak = 0.4, crack = 0.2, halo = 0.3, haloR = 3, grain = 0.7, grainF = 0.18, grainK = 1,
+	         porosity = 0.55, wickSpeed = 0.45, dryRough = 0.86, wickTintR = 0.50, wickTintG = 0.13, wickTintB = 0.07, wickStrength = 0.64 }, -- gravel
+	[15] = { soak = 0.5, crack = 0, halo = 0.2, haloR = 3, grain = 0.65, grainF = 0.5, grainK = 2,
+	         porosity = 0.65, wickSpeed = 0.55, dryRough = 0.88, wickTintR = 0.50, wickTintG = 0.12, wickTintB = 0.07, wickStrength = 0.70 }, -- grass
 	[16] = { soak = 1.0, dilute = 0.55, scat = 3.0, brown = 0.25, crack = 0, spark = 1.0, sink = 1.0,
-		halo = 1.0, haloT = 1, haloR = 6, grain = 0.2, grainF = 0.4 },
-	[17] = { crack = 1.3 },
+	         halo = 1.0, haloT = 1, haloR = 6, grain = 0.2, grainF = 0.4,
+	         porosity = 1.00, wickSpeed = 1.00, dryRough = 0.85, wickTintR = 0.72, wickTintG = 0.22, wickTintB = 0.18, wickStrength = 0.95 }, -- snow
+	[17] = { crack = 1.3, porosity = 0.00, wickSpeed = 0.00, dryRough = 0.22 }, -- grate
 }
-G.SurfaceMatRows = { { "soak", "dilute", "scat", "brown" }, { "crack", "spark", "sink", "haloT" }, { "halo", "haloR", "grain", "grainF" },
-	{ "grainK", "relief" } }
+G.SurfaceMatRows = {
+	{ "soak", "dilute", "scat", "brown" },
+	{ "crack", "spark", "sink", "haloT" },
+	{ "halo", "haloR", "grain", "grainF" },
+	{ "grainK", "relief" },
+	{ "porosity", "wickSpeed", "dryRough", "wickWidth" },
+	{ "wickTintR", "wickTintG", "wickTintB", "wickStrength" },
+}
 function G.SurfaceMatValue(id, name)
 	local p = G.SurfaceMatParams[id]
 	local v = p and p[name]

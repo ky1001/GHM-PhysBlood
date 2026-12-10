@@ -56,10 +56,81 @@ local function Setup(ent)
 end
 G.Setup = Setup
 
-hook.Add("OnEntityCreated", "ghmpb_setup", function(ent)
+local bleedRags, ragCount = {}, 0
+local clientCorpses = {}
+local function TrackRag(e)
+	if not IsValid(e) or bleedRags[e] then return end
+	if e:GetClass() == "prop_ragdoll" and Bleeds(e) then
+		bleedRags[e] = true
+		ragCount = ragCount + 1
+	end
+end
+G.TrackRag = TrackRag
+local function UntrackRag(e)
+	if bleedRags[e] then
+		bleedRags[e] = nil
+		ragCount = ragCount - 1
+		if ragCount < 0 then ragCount = 0 end
+	end
+end
+local function ClearClientCorpse(idx)
+	if not idx or idx <= 0 or #clientCorpses == 0 then return end
+	for i = #clientCorpses, 1, -1 do
+		if clientCorpses[i].idx == idx then table.remove(clientCorpses, i) end
+	end
+end
+local function NoteClientCorpse(ent)
+	if not IsValid(ent) then return end
+	local c = ent:WorldSpaceCenter()
+	if #clientCorpses >= 32 then table.remove(clientCorpses, 1) end
+	clientCorpses[#clientCorpses + 1] = { idx = ent:EntIndex(), x = c.x, y = c.y, z = c.z, t = CurTime() }
+end
+local function ScanExistingRags()
+	for _, e in ipairs(ents.FindByClass("prop_ragdoll")) do TrackRag(e) end
+end
+hook.Add("InitPostEntity", "ghmpb_ragtrack", ScanExistingRags)
+hook.Add("PostCleanupMap", "ghmpb_ragtrack", function()
+	bleedRags, ragCount, clientCorpses = {}, 0, {}
+	timer.Simple(0.1, ScanExistingRags)
+end)
+if ents and ents.FindByClass then ScanExistingRags() end
+
+local SKIP_PREFIX = {
+	prop_ = true, weapon_ = true, env_ = true, func_ = true, gmod_ = true, info_ = true,
+	arc9_ = true, trigger_ = true, point_ = true, logic_ = true, phys_ = true,
+	predicted_ = true, keyframe_ = true, move_ = true, path_ = true,
+	item_ = true, ammo_ = true, grenade_ = true,
+}
+local function IsLikelyNonActor(ent)
+	local c = ent:GetClass()
+	if not c or c == "" then return false end
+	if c == "beam" or c == "soundent" or c == "worldspawn" or c == "entityflame" or c == "rpg_missile" or c == "crossbow_bolt" then return true end
+	local us = string.find(c, "_", 1, true)
+	if us then
+		if SKIP_PREFIX[string.sub(c, 1, us)] then return true end
+	elseif string.sub(c, 1, 5) == "light" then
+		return true
+	end
+	return false
+end
+local function QueueSetup(ent)
 	timer.Simple(0.1, function() Setup(ent) end)
 	timer.Simple(0.7, function() Setup(ent) end)
 	timer.Simple(2.0, function() Setup(ent) end)
+end
+hook.Add("OnEntityCreated", "ghmpb_setup", function(ent)
+	if not IsValid(ent) then return end
+	if ent:IsNPC() or ent:IsPlayer() or (ent.IsNextBot and ent:IsNextBot()) then
+		QueueSetup(ent)
+		return
+	end
+	if IsLikelyNonActor(ent) then return end
+	timer.Simple(0, function()
+		if not IsValid(ent) then return end
+		if ent:IsNPC() or ent:IsPlayer() or (ent.IsNextBot and ent:IsNextBot()) then
+			QueueSetup(ent)
+		end
+	end)
 end)
 hook.Add("PlayerSpawn", "ghmpb_setup", function(ply)
 	ply.ghmpbSetup = nil
@@ -108,7 +179,12 @@ local function Send(msg, ent, pos, live)
 		rf = Recipients(pos, ent)
 	end
 	if live then Near(rf, pos) end
-	if #rf:GetPlayers() > 0 then net.Send(rf) else G.DiagCount("sv: blood event kept for later (no player near it)") end
+	if #rf:GetPlayers() > 0 then
+		net.Send(rf)
+	else
+		if net.Abort then net.Abort() else net.Send(rf) end
+		G.DiagCount("sv: blood event kept for later (no player near it)")
+	end
 	return rf
 end
 G.NetSend = Send
@@ -150,6 +226,11 @@ local function HitPosition(ent, dmg)
 	end
 	local pos = dmg:GetDamagePosition()
 	if ok(pos) then return pos end
+	-- (2.1.0) Physics hits (DMG_CRUSH / DMG_FALL / etc.) on a prop_ragdoll with a zero/invalid hit position
+	-- must be dropped rather than falling back to WorldSpaceCenter() (prevents phantom center-torso pools).
+	if ent:GetClass() == "prop_ragdoll" and G.IsPhysicsDamage(dmg:GetDamageType()) then
+		return nil
+	end
 	local shot = ent.ghmpbLastShot
 	if shot and (CurTime() - shot.t) < 0.05 and ok(shot.pos) then return shot.pos end
 	local rp = dmg:GetReportedPosition()
@@ -246,9 +327,10 @@ local function SweepBlastCorpses(origin, amount, attacker, ignoreEnt)
 				local effAmt = math.Clamp(amount * (1 - dist / 250), 18, 180)
 				ApplyBlastPhysics(rag, origin, effAmt)
 				local bdir = (c - origin):GetNormalized()
+				local hitPos = c - bdir * 6
 				net.Start("ghmpb_hit")
 				net.WriteEntity(rag)
-				net.WriteVector(c - bdir * 6)
+				net.WriteVector(hitPos)
 				net.WriteNormal(bdir)
 				net.WriteFloat(effAmt)
 				net.WriteUInt(DMG_BLAST, 32)
@@ -258,7 +340,8 @@ local function SweepBlastCorpses(origin, amount, attacker, ignoreEnt)
 				net.WriteBool(true)
 				net.WriteVector(origin)
 				net.WriteUInt(rag:EntIndex(), 16)
-				Send("ghmpb_hit", rag, c, true)
+				local rf = Send("ghmpb_hit", rag, c, true)
+				if G.Hist then G.Hist.OnHit(rag, hitPos, bdir, effAmt, DMG_BLAST, true, false, rf) end
 			end
 		end
 	end
@@ -284,6 +367,7 @@ local function SendHit(ent, dmg, amount, fatal)
 		SweepBlastCorpses(origin, amount, dmg:GetAttacker(), ent)
 	else
 		pos = HitPosition(ent, dmg)
+		if not pos then return end
 		dir = dmg:GetDamageForce()
 		if dir:LengthSqr() < 1 and freshShot and freshShot.dir then dir = Vector(freshShot.dir) end
 		if dir:LengthSqr() < 1 then
@@ -314,19 +398,41 @@ local function SendHit(ent, dmg, amount, fatal)
 	if G.Hist then G.Hist.OnHit(ent, pos, dir, amount, dtype, blast, fatal, rf) end
 end
 
-local function Living(ent) return ent:IsNPC() or ent:IsPlayer() or (ent.IsNextBot and ent:IsNextBot()) end
+local function RagHealth(ent)
+	local st = ent.ENDO or ent.GHMEU
+	if istable(st) then
+		if st.mode == "dead" or st.mode == "dying" or ent._endoDead then return 0 end
+		if isnumber(st.hp) then return math.max(0, st.hp) end
+	end
+	local zcOwner = G.ZC and G.ZC.LivingOwner and G.ZC.LivingOwner(ent)
+	if IsValid(zcOwner) then return math.max(0, zcOwner:Health()) end
+	return ent:Health()
+end
 
+local function Living(ent)
+	return ent:IsNPC() or ent:IsPlayer() or (ent.IsNextBot and ent:IsNextBot()) or G.LivingRagdoll(ent)
+end
+
+local SNAP_METHODS = {
+	GetDamageType = function(self) return self.type end,
+	GetDamagePosition = function(self) return self.pos end,
+	GetReportedPosition = function(self) return self.rpos end,
+	GetDamageForce = function(self) return self.force end,
+	GetAttacker = function(self) return self.att end,
+	GetInflictor = function(self) return self.inf end,
+	GetDamage = function(self) return self.amount end,
+}
+local SNAP_MT = { __index = SNAP_METHODS }
 local function Snap(dmg)
-	local t = { type = dmg:GetDamageType(), pos = dmg:GetDamagePosition(), rpos = dmg:GetReportedPosition(),
-		force = dmg:GetDamageForce(), att = dmg:GetAttacker(), inf = dmg:GetInflictor(), amount = dmg:GetDamage() }
-	function t:GetDamageType() return self.type end
-	function t:GetDamagePosition() return self.pos end
-	function t:GetReportedPosition() return self.rpos end
-	function t:GetDamageForce() return self.force end
-	function t:GetAttacker() return self.att end
-	function t:GetInflictor() return self.inf end
-	function t:GetDamage() return self.amount end
-	return t
+	return setmetatable({
+		type = dmg:GetDamageType(),
+		pos = dmg:GetDamagePosition(),
+		rpos = dmg:GetReportedPosition(),
+		force = dmg:GetDamageForce(),
+		att = dmg:GetAttacker(),
+		inf = dmg:GetInflictor(),
+		amount = dmg:GetDamage(),
+	}, SNAP_MT)
 end
 
 local function RecordScaleHit(ent, hitgroup, dmg)
@@ -363,7 +469,9 @@ G.HitHookFns.EntityTakeDamage = function(ent, dmg)
 	if not G.IsDotTick(dmg) then ent.ghmpbLastBloodless = G.IsBloodlessDamage(dmg:GetDamageType()) end
 	if Living(ent) then
 		if not ent.ghmpbSetup then Setup(ent) end
-		ent.ghmpbPreHealth = ent:Health()
+		local isRag = ent:GetClass() == "prop_ragdoll"
+		ent.ghmpbPreHealth = isRag and RagHealth(ent) or ent:Health()
+		ent.ghmpbPreLivingRag = isRag
 		ent.ghmpbPendingDmg = Snap(dmg)
 		ent.ghmpbPendingT = CurTime()
 		return
@@ -379,9 +487,10 @@ G.HitHookFns.PostEntityTakeDamage = function(ent, dmg, took)
 	local pre = ent.ghmpbPreHealth
 	if pre == nil then return end
 	local snap = ent.ghmpbPendingDmg
-	ent.ghmpbPreHealth, ent.ghmpbPendingDmg = nil, nil
+	local wasLivingRag = ent.ghmpbPreLivingRag
+	ent.ghmpbPreHealth, ent.ghmpbPendingDmg, ent.ghmpbPreLivingRag = nil, nil, nil
 	if not IsValid(ent) or not G.cv_sv_enable:GetBool() then return end
-	local post = ent:Health()
+	local post = wasLivingRag and RagHealth(ent) or ent:Health()
 	local drop = pre - post
 	local amount = math.max(dmg:GetDamage(), drop)
 	local zc = G.ZC and G.ZC.TookHit and G.ZC.TookHit(ent)
@@ -390,11 +499,24 @@ G.HitHookFns.PostEntityTakeDamage = function(ent, dmg, took)
 		took = true
 		amount = math.max(amount, snap and snap.amount or 0)
 	end
+	if wasLivingRag and amount > 0.5 then took = true end
 	local bt = G.BloodTypeOf(ent)
 	if (bt == G.BLOOD_ROBOT or bt == G.BLOOD_SYNTH) and amount > 0.5 then took = true end
 	if not took and drop <= 0 then return end
 	if amount <= 0.5 then return end
 	local fatal = pre > 0 and post <= 0
+	if wasLivingRag then
+		local st = ent.ENDO or ent.GHMEU
+		if istable(st) then
+			-- If Endorphin already forwarded a lethal kill to the owned NPC in this tick, avoid double hit/death
+			if IsValid(st.owner) and st.owner.ghmpbDeathSent and (CurTime() - st.owner.ghmpbDeathSent) < 0.2 then
+				ent.ghmpbDeathSent = st.owner.ghmpbDeathSent
+				return
+			end
+			if not fatal and (st.mode == "dead" or st.mode == "dying") then fatal = true end
+		end
+		if not fatal and ent._endoDead then fatal = true end
+	end
 	if fatal then ent.ghmpbKillBloodless = KillBloodless(ent, dmg) end
 	local c = ent:WorldSpaceCenter()
 	local dp = dmg:GetDamagePosition()
@@ -410,7 +532,7 @@ Death = function(ent)
 	if pdmg and ent.ghmpbPendingT == CurTime() then ent.ghmpbKillBloodless = KillBloodless(ent, pdmg) end
 	if ent.ghmpbPreHealth ~= nil and pdmg and ent.ghmpbPendingT == CurTime() then
 		local pre = ent.ghmpbPreHealth
-		ent.ghmpbPreHealth, ent.ghmpbPendingDmg = nil, nil
+		ent.ghmpbPreHealth, ent.ghmpbPendingDmg, ent.ghmpbPreLivingRag = nil, nil, nil
 		local ok, err = pcall(function()
 			local amount = math.max(pdmg:GetDamage(), pre > 0 and pre or 0)
 			if amount > 0.5 then SendHit(ent, pdmg, amount, pre > 0) end
@@ -420,6 +542,7 @@ Death = function(ent)
 	G.Compat.RememberDying(ent)
 	if ent.ghmpbDeathSent and (CurTime() - ent.ghmpbDeathSent) < 5 then return end
 	ent.ghmpbDeathSent = CurTime()
+	if ent:GetClass() ~= "prop_ragdoll" then NoteClientCorpse(ent) end
 	net.Start("ghmpb_death")
 	net.WriteEntity(ent)
 	net.WriteBool(ent.ghmpbKillBloodless == true)
@@ -427,9 +550,11 @@ Death = function(ent)
 	local rf = Send("ghmpb_death", ent, nil, true)
 	if G.Hist then G.Hist.OnDeath(ent, ent.ghmpbKillBloodless == true, rf) end
 end
+G.Death = Death
 hook.Add("OnNPCKilled", "ghmpb_death", function(npc) Death(npc) end)
 hook.Add("PlayerDeath", "ghmpb_death", function(ply) ply.ghmpbDeathSent = nil if G.cv_sv_players:GetBool() then Death(ply) end end)
 hook.Add("EntityRemoved", "ghmpb_dying", function(ent)
+	UntrackRag(ent)
 	if ent.ghmpbSetup and not ent:IsPlayer() and (ent.ghmpbDeathSent or ent:Health() <= 0) then G.Compat.RememberDying(ent) end
 end)
 
@@ -457,6 +582,8 @@ local function Handover(owner, rag, idx, bc)
 	end
 	if bc == nil or bc == -2 then bc = BLOOD_COLOR_RED end
 	rag:SetNW2Int("ghmpb_blood", bc)
+	TrackRag(rag)
+	ClearClientCorpse(idx)
 	if G.Hist and IsValid(owner) then G.Hist.OnCorpse(owner, rag) end
 	if not rag:GetNoDraw() then
 		net.Start("ghmpb_rag")
@@ -488,31 +615,113 @@ end)
 hook.Add("OnEntityCreated", "ghmpb_corpse", function(ent)
 	if not IsValid(ent) or ent:GetClass() ~= "prop_ragdoll" then return end
 	timer.Simple(0, function()
-		if not IsValid(ent) or ent.ghmpbHandled then return end
-		local r = G.Compat.MatchCorpse(ent)
-		if r then Handover(IsValid(r.ent) and r.ent or nil, ent, r.idx, r.bc) end
+		if not IsValid(ent) then return end
+		if not ent.ghmpbHandled then
+			local r = G.Compat.MatchCorpse(ent)
+			if r then Handover(IsValid(r.ent) and r.ent or nil, ent, r.idx, r.bc) end
+		end
+		TrackRag(ent)
 	end)
 end)
 
+local SHOT_PROX2 = 240 * 240
 hook.Add("PostEntityFireBullets", "ghmpb_shot", function(ent, data)
 	if not G.cv_sv_enable:GetBool() then return end
 	local tr = data and data.Trace
 	if not tr or not tr.StartPos or not tr.HitPos then return end
 	if IsValid(tr.Entity) and Bleeds(tr.Entity) then
+		local dir = (tr.HitPos - tr.StartPos):GetNormalized()
+		local dmgAmt = math.min((data.Damage and data.Damage > 0) and data.Damage or 12, 5000)
+		local now = CurTime()
 		tr.Entity.ghmpbLastShot = {
 			pos = Vector(tr.HitPos),
-			dir = (tr.HitPos - tr.StartPos):GetNormalized(),
+			dir = dir,
 			hg = tr.HitGroup or 0,
-			t = CurTime()
+			t = now
 		}
+		if tr.Entity:GetClass() == "prop_ragdoll" and G.Hist then
+			local hitEnt, hitPos = tr.Entity, Vector(tr.HitPos)
+			timer.Simple(0, function()
+				if not IsValid(hitEnt) or not G.Hist then return end
+				if hitEnt.ghmpbLastHitT ~= now then
+					G.Hist.OnHit(hitEnt, hitPos, dir, dmgAmt, DMG_BULLET, false, false, nil)
+				end
+			end)
+		end
 		return
+	end
+	if ragCount == 0 and #clientCorpses == 0 then return end
+	local dir = (tr.HitPos - tr.StartPos):GetNormalized()
+	local endPos = tr.HitPos + dir * 4
+	local ax, ay, az = tr.StartPos.x, tr.StartPos.y, tr.StartPos.z
+	local dx, dy, dz = endPos.x - ax, endPos.y - ay, endPos.z - az
+	local len2 = dx * dx + dy * dy + dz * dz
+	if len2 < 1e-4 then return end
+	local invLen2 = 1 / len2
+	local function RayNear(px, py, pz)
+		local t = ((px - ax) * dx + (py - ay) * dy + (pz - az) * dz) * invLen2
+		if t < 0 then t = 0 elseif t > 1 then t = 1 end
+		local rx = ax + dx * t - px
+		local ry = ay + dy * t - py
+		local rz = az + dz * t - pz
+		return (rx * rx + ry * ry + rz * rz) <= SHOT_PROX2
+	end
+	local now = CurTime()
+	local nearServerRag = false
+	if ragCount > 0 then
+		for rag in pairs(bleedRags) do
+			if not IsValid(rag) then
+				bleedRags[rag] = nil
+				ragCount = ragCount - 1
+			else
+				local c = rag:WorldSpaceCenter()
+				if RayNear(c.x, c.y, c.z) then
+					nearServerRag = true
+					break
+				end
+			end
+		end
+		if ragCount < 0 then ragCount = 0 end
+	end
+	local nearClientRag = false
+	if not nearServerRag and #clientCorpses > 0 then
+		for i = #clientCorpses, 1, -1 do
+			local cc = clientCorpses[i]
+			if now - cc.t > 180 then
+				table.remove(clientCorpses, i)
+			elseif RayNear(cc.x, cc.y, cc.z) then
+				nearClientRag = true
+				break
+			end
+		end
+	end
+	if not nearServerRag and not nearClientRag then return end
+	local dmgAmt = math.min((data.Damage and data.Damage > 0) and data.Damage or 12, 5000)
+	local rf
+	if game.SinglePlayer() then
+		rf = RecipientFilter()
+		rf:AddAllPlayers()
+	else
+		rf = Recipients(tr.StartPos, nil, tr.HitPos)
 	end
 	net.Start("ghmpb_shot", true)
 	net.WriteVector(tr.StartPos)
-	net.WriteVector(tr.HitPos + (tr.HitPos - tr.StartPos):GetNormalized() * 4)
-	net.WriteFloat(math.min((data.Damage and data.Damage > 0) and data.Damage or 12, 5000))
+	net.WriteVector(endPos)
+	net.WriteFloat(dmgAmt)
 	net.WriteUInt(DMG_BULLET, 32)
-	if game.SinglePlayer() then net.Broadcast() else net.Send(Recipients(tr.StartPos, nil, tr.HitPos)) end
+	if game.SinglePlayer() then net.Broadcast() else net.Send(rf) end
+	if G.Hist and nearServerRag then
+		local rtr = util.TraceLine({
+			start = tr.StartPos,
+			endpos = endPos,
+			mask = MASK_SHOT,
+			ignoreworld = true,
+			filter = function(e) return IsValid(e) and e:GetClass() == "prop_ragdoll" and Bleeds(e) end,
+		})
+		if rtr.Hit and IsValid(rtr.Entity) and rtr.Entity.ghmpbLastHitT ~= now then
+			G.Hist.OnHit(rtr.Entity, rtr.HitPos, dir, dmgAmt, DMG_BULLET, false, false, nil)
+		end
+	end
 end)
 
 concommand.Add("ghmpb_diag_sv", function(ply)

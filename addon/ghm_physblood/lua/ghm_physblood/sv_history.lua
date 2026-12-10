@@ -4,6 +4,7 @@ local H = G.Hist
 
 util.AddNetworkString("ghmpb_hist")
 util.AddNetworkString("ghmpb_ready")
+util.AddNetworkString("ghmpb_hist_resync")
 
 local FL = { FCVAR_ARCHIVE }
 G.cv_sv_hist = CreateConVar("ghmpb_sv_history", "1", FL, "GHM PhysBlood: players who arrive later (or join) see the blood that was left before", 0, 1)
@@ -46,11 +47,14 @@ local function Remove(r)
 	H.count = H.count - 1
 end
 
-local function MarkKnown(have, id)
+local function MarkKnown(have, id, ver)
 	if not have then return end
+	local v = ver or 1
 	for _, pl in ipairs(have) do
-		pl.ghmpbHS = pl.ghmpbHS or {}
-		pl.ghmpbHS[id] = true
+		if IsValid(pl) and pl.ghmpbReady == true then
+			pl.ghmpbHS = pl.ghmpbHS or {}
+			pl.ghmpbHS[id] = v
+		end
 	end
 end
 
@@ -66,12 +70,13 @@ function H.Add(kind, pos, nrm, vol, rad, bt, have, dir)
 				r.vol = r.vol + vol
 				r.rad = math.max(r.rad, rad)
 				r.t = now
-				MarkKnown(have, r.id)
+				r.ver = (r.ver or 1) + 1
+				MarkKnown(have, r.id, r.ver)
 				return r
 			end
 		end
 	end
-	local r = { id = H.nextId, kind = kind, pos = Vector(pos), nrm = Vector(nrm), dir = dir and Vector(dir) or Vector(nrm) * -1,
+	local r = { id = H.nextId, ver = 1, kind = kind, pos = Vector(pos), nrm = Vector(nrm), dir = dir and Vector(dir) or Vector(nrm) * -1,
 		vol = vol, rad = rad, bt = bt or 0, t = now }
 	if G.Elem and G.Elem.ColdAt then r.cold = G.Elem.ColdAt(r.pos, r.nrm) end
 	H.nextId = H.nextId + 1
@@ -79,7 +84,7 @@ function H.Add(kind, pos, nrm, vol, rad, bt, have, dir)
 	H.order[#H.order + 1] = r.id
 	H.count = H.count + 1
 	Link(r)
-	MarkKnown(have, r.id)
+	MarkKnown(have, r.id, r.ver)
 	return r
 end
 
@@ -89,13 +94,46 @@ local function Move(r, pos, nrm)
 	Link(r)
 end
 
-local floorTr = { mask = MASK_SOLID_BRUSHONLY }
+local function WorldTraceFilter(e)
+	if not IsValid(e) then return true end
+	if e:IsWorld() then return true end
+	if e:IsPlayer() or e:IsNPC() or e:IsRagdoll() or e:IsWeapon() or (e.IsNextBot and e:IsNextBot()) then return false end
+	local c = e:GetClass()
+	if c == "prop_ragdoll" or c == "gmod_hands" then return false end
+	return true
+end
+
+local floorTr = { mask = MASK_SOLID, filter = WorldTraceFilter }
 local function Floor(pos, depth)
 	floorTr.start = pos + Vector(0, 0, 2)
 	floorTr.endpos = pos - Vector(0, 0, depth or 256)
 	local tr = util.TraceLine(floorTr)
 	if tr.Hit and not tr.StartSolid and not tr.HitSky and tr.HitNormal.z > 0.5 then return tr end
 	return nil
+end
+
+local function BoneTransform(ent, bn)
+	if not IsValid(ent) or not bn or bn < 0 then return nil, nil end
+	local originFar = ent:GetPos():LengthSqr() > 400
+	if ent.GetBoneMatrix then
+		local m = ent:GetBoneMatrix(bn)
+		if m then
+			local bp, ba = m:GetTranslation(), m:GetAngles()
+			if bp and (not originFar or not bp:IsZero()) then return bp, ba end
+		end
+	end
+	if ent.GetBonePosition then
+		local bp, ba = ent:GetBonePosition(bn)
+		if bp and (not originFar or not bp:IsZero()) then return bp, ba or angle_zero end
+	end
+	if ent.TranslateBoneToPhysBone and ent.GetPhysicsObjectNum then
+		local pb = ent:TranslateBoneToPhysBone(bn)
+		if pb and pb >= 0 then
+			local phys = ent:GetPhysicsObjectNum(pb)
+			if IsValid(phys) then return phys:GetPos(), phys:GetAngles() end
+		end
+	end
+	return nil, nil
 end
 
 local function NearestBone(ent, pos)
@@ -105,7 +143,7 @@ local function NearestBone(ent, pos)
 	if nh and nh > 0 then
 		for h = 0, nh - 1 do
 			local b = ent:GetHitBoxBone(h, set)
-			local bp = b and ent:GetBonePosition(b)
+			local bp = b and BoneTransform(ent, b)
 			if bp then
 				local d = bp:DistToSqr(pos)
 				if not bd or d < bd then best, bd = b, d end
@@ -114,7 +152,7 @@ local function NearestBone(ent, pos)
 		if best then return best end
 	end
 	for b = 0, math.min((ent:GetBoneCount() or 0) - 1, 255) do
-		local bp = ent:GetBonePosition(b)
+		local bp = BoneTransform(ent, b)
 		if bp then
 			local d = bp:DistToSqr(pos)
 			if not bd or d < bd then best, bd = b, d end
@@ -134,7 +172,7 @@ function H.BodyHit(ent, pos, dir, S, bt, have)
 	if not ent.GetBoneCount then return end
 	local b = NearestBone(ent, pos)
 	if not b then return end
-	local bp, ba = ent:GetBonePosition(b)
+	local bp, ba = BoneTransform(ent, b)
 	if not bp or not ba then return end
 	local lp = WorldToLocal(pos, angle_zero, bp, ba)
 	local ln = WorldToLocal(-dir, angle_zero, vector_origin, ba)
@@ -145,7 +183,11 @@ function H.BodyHit(ent, pos, dir, S, bt, have)
 	list[#list + 1] = { i = n, b = b, lp = lp, ln = ln, S = S, t = CurTime(), bt = bt or 0 }
 	if #list > 12 then table.remove(list, 1) end
 	H.bodies[ent] = true
-	if have then for _, pl in ipairs(have) do Known(pl, ent)[n] = true end end
+	if have then
+		for _, pl in ipairs(have) do
+			if IsValid(pl) and pl.ghmpbReady == true then Known(pl, ent)[n] = true end
+		end
+	end
 end
 
 local BULLET = bor(DMG_BULLET, DMG_BUCKSHOT, DMG_SNIPER or 0, DMG_AIRBOAT)
@@ -160,7 +202,7 @@ function H.OnHit(ent, pos, dir, amount, dtype, blast, fatal, rf)
 	if blast then
 		if fl then H.Add(3, fl.HitPos, fl.HitNormal, 5000 * S, 40, bt, have, dir) end
 	elseif band(dtype, BULLET) ~= 0 and amount >= 8 then
-		local tr = util.TraceLine({ start = pos + dir * 12, endpos = pos + dir * 180, mask = MASK_SOLID_BRUSHONLY })
+		local tr = util.TraceLine({ start = pos + dir * 12, endpos = pos + dir * 180, mask = MASK_SOLID, filter = WorldTraceFilter })
 		if tr.Hit and not tr.StartSolid and not tr.HitSky then H.Add(3, tr.HitPos, tr.HitNormal, 900 * S, 10 + 6 * S, bt, have, dir) end
 	end
 	H.BodyHit(ent, pos, dir, S, bt, have)
@@ -175,10 +217,10 @@ local function WoundWorldPos(ent)
 	local bh = ent.ghmpbBH
 	if bh and #bh > 0 then
 		local h = bh[#bh]
-		if h.bone and h.bone >= 0 and h.lp then
-			local m = ent:GetBoneMatrix(h.bone)
-			if m then return LocalToWorld(h.lp, angle_zero, m:GetTranslation(), m:GetAngles()) end
-			local bp, ba = ent:GetBonePosition(h.bone)
+		local bn = h.b
+		if bn == nil then bn = h.bone end
+		if bn and bn >= 0 and h.lp then
+			local bp, ba = BoneTransform(ent, bn)
 			if bp then return LocalToWorld(h.lp, angle_zero, bp, ba or angle_zero) end
 		elseif h.lp then
 			return ent:LocalToWorld(h.lp)
@@ -255,8 +297,7 @@ local function Trails()
 				local fl = Floor(ent:WorldSpaceCenter(), 128)
 				local bt = G.BloodTypeOf(ent)
 				if fl and bt ~= nil then
-					local rf = RecipientFilter() rf:AddPVS(fl.HitPos)
-					H.Add(1, fl.HitPos, fl.HitNormal, 150, 1.5, bt, rf:GetPlayers(), v:GetNormalized())
+					H.Add(1, fl.HitPos, fl.HitNormal, 150, 1.5, bt, nil, v:GetNormalized())
 				end
 			end
 		end
@@ -286,7 +327,7 @@ local function ViewPos(pl)
 	return pl:EyePos()
 end
 
-local MAX_WORLD, MAX_BODIES = 48, 16
+local MAX_WORLD, MAX_BODIES = 96, 24
 local function SendTo(pl, range)
 	local o = ViewPos(pl)
 	local known = pl.ghmpbHS or {}
@@ -302,7 +343,8 @@ local function SendTo(pl, range)
 				local c = H.cells[cx .. ":" .. cy .. ":" .. cz]
 				if c then
 					for id, r in pairs(c) do
-						if not known[id] then
+						local ver = r.ver or 1
+						if known[id] ~= ver then
 							local d = r.pos:DistToSqr(o)
 							if d < r2 then r.d = d list[#list + 1] = r end
 						end
@@ -322,7 +364,7 @@ local function SendTo(pl, range)
 			if #miss > 0 then bodies[#bodies + 1] = { ent = ent, hits = miss, kn = kn } end
 		end
 	end
-	if #list == 0 and #bodies == 0 then return end
+	if #list == 0 and #bodies == 0 then return false end
 	table.sort(list, function(a, b) return a.d < b.d end)
 	local nW, nB = math.min(#list, MAX_WORLD), math.min(#bodies, MAX_BODIES)
 	local now = CurTime()
@@ -330,7 +372,7 @@ local function SendTo(pl, range)
 	net.WriteUInt(nW, 8)
 	for i = 1, nW do
 		local r = list[i]
-		known[r.id] = true
+		known[r.id] = r.ver or 1
 		net.WriteUInt(r.kind, 3)
 		net.WriteVector(r.pos)
 		net.WriteNormal(r.nrm)
@@ -357,26 +399,64 @@ local function SendTo(pl, range)
 	end
 	net.Send(pl)
 	G.DiagCount("sv: history records sent")
+	return (#list > nW) or (#bodies > nB)
 end
 
-timer.Create("ghmpb_history", 1, 0, function()
+local nextMaint = 0
+timer.Create("ghmpb_history", 0.25, 0, function()
 	if not On() then return end
 	local ok, err = pcall(function()
-		Trails()
-		Expire()
+		local now = CurTime()
+		if now >= nextMaint then
+			nextMaint = now + 1
+			Trails()
+			Expire()
+		end
 		if not SendOn() then return end
 		local range = G.cv_sv_histrange:GetFloat()
 		for _, pl in ipairs(player.GetHumans()) do
-			if pl.ghmpbReady then SendTo(pl, range) end
+			if pl.ghmpbReady and (pl.ghmpbCatchup or now >= (pl.ghmpbNextSync or 0)) then
+				local hasMore = SendTo(pl, range)
+				if hasMore then
+					pl.ghmpbCatchup = true
+					pl.ghmpbNextSync = now + 0.25
+				else
+					pl.ghmpbCatchup = nil
+					pl.ghmpbNextSync = now + 1.0
+				end
+			end
 		end
 	end)
 	if not ok then ErrorNoHalt("[GHMPB] history: " .. tostring(err) .. "\n") end
 end)
 
 net.Receive("ghmpb_ready", function(_, pl)
-	if IsValid(pl) then pl.ghmpbReady = true end
+	if IsValid(pl) then
+		pl.ghmpbReady = true
+		pl.ghmpbCatchup = true
+		pl.ghmpbNextSync = 0
+	end
 end)
 
+net.Receive("ghmpb_hist_resync", function(_, pl)
+	if not IsValid(pl) then return end
+	local now = CurTime()
+	if (pl.ghmpbResyncT or 0) > now then return end
+	pl.ghmpbResyncT = now + 1.0
+	pl.ghmpbHS = nil
+	pl.ghmpbHB = nil
+	pl.ghmpbReady = true
+	pl.ghmpbCatchup = true
+	pl.ghmpbNextSync = 0
+end)
+
+hook.Add("PlayerInitialSpawn", "ghmpb_history", function(pl)
+	pl.ghmpbReady = false
+	pl.ghmpbHS = nil
+	pl.ghmpbHB = nil
+	pl.ghmpbCatchup = nil
+	pl.ghmpbNextSync = nil
+end)
 hook.Add("PlayerSpawn", "ghmpb_history", function(pl) pl.ghmpbBH, pl.ghmpbBHn = nil, nil end)
 hook.Add("PostCleanupMap", "ghmpb_history", function() H.Clear() end)
 concommand.Add("ghmpb_sv_history_clear", function(ply)

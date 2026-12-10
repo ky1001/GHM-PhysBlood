@@ -38,6 +38,7 @@ function L.ForceFallback(reason)
 	L.forcedFallback = true
 	if G.Render and G.Render.ClearAll then pcall(G.Render.ClearAll) end
 	L.on = true
+	if G.Hist and G.Hist.RequestResync then G.Hist.RequestResync() end
 	MsgC(Color(255, 180, 80), "[GHM PhysBlood] ", color_white, "Custom shaders inactive (" .. tostring(reason or "not detected") .. ") -> switched to built-in Non-Shader (Lite) mode.\n")
 end
 L.on = L.Decide()

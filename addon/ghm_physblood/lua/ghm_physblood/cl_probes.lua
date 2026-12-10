@@ -39,6 +39,15 @@ local function Mats()
 	blurMat = GPU.Mat("probeblur", "clip_vs30", "probeblur_ps30", { ["$basetexture"] = P.Scratch():GetName(), ["$tcsize0"] = 4, ["$tcsize1"] = 4 })
 	copyMat = GPU.Mat("probecopy", "clip_vs30", "copy_ps30", { ["$basetexture"] = P.FaceRT():GetName(), ["$tcsize0"] = 4, ["$tcsize1"] = 4 })
 end
+-- Gentle staggered cold-RT prewarm (no RenderView) so the very first gunshot doesn't stall allocating probe RTs
+function P.PrewarmStep()
+	if P.disabled or (G.Lite and G.Lite.on) then return false end
+	if not P.faceRT then P.FaceRT() return true end
+	if not P.scratch then P.Scratch() return true end
+	if not envMat then Mats() return true end
+	if not P.fb then P.fb = NewRT("probefb", P.ATLAS, P.ATLAS) return true end
+	return false
+end
 
 local TILES_ENV, TILES_BLUR = {}, {}
 for f = 0, 5 do
@@ -252,44 +261,63 @@ end
 function P.Step()
 	if P.disabled or not G.cv.enable:GetBool() then return end
 	if G.Lite and G.Lite.on then return end
+	if G.U and G.U.IsSecondaryPass and G.U.IsSecondaryPass() then return end
+	local maxP = MaxProbes()
+	if maxP == 0 then
+		if next(P.list) then for k, pr in pairs(P.list) do P.free[#P.free + 1] = pr.rt P.list[k] = nil end end
+	end
+	-- Zero work when no blood exists anywhere on the map (eliminates idle FillEnv + MapLights BSP parse)
+	if G.HasAnyBlood and not G.HasAnyBlood() then
+		if next(P.list) then for k, pr in pairs(P.list) do P.free[#P.free + 1] = pr.rt P.list[k] = nil end end
+		return
+	end
 	local now = RealTime()
 	local dt = math.Clamp(now - (P.lastT or now), 0, 0.25)
 	P.lastT = now
 	Mats()
-	if not P.fb or now - (P.fbT or 0) > 2 then
+	local mep = (MainEyePos or EyePos)()
+	local fbDue = not P.fbReady or not P.fb or (now - (P.fbT or 0) > 5 and (not P.fbPos or mep:DistToSqr(P.fbPos) > 64 * 64))
+	if fbDue then
 		P.fb = P.fb or Zero(NewRT("probefb", P.ATLAS, P.ATLAS))
 		P.FillEnv(P.fb)
-		local mep = (MainEyePos or EyePos)()
 		P.WriteData(P.fb, mep, 0, false, G.MapLights and G.MapLights.Pick(mep, 4, "fb") or nil)
 		P.fbT = now
+		P.fbPos = Vector(mep)
 		P.fbReady = true
 	end
-	if MaxProbes() == 0 then
-		if next(P.list) then for k, pr in pairs(P.list) do P.free[#P.free + 1] = pr.rt P.list[k] = nil end end
-		return
-	end
-	if now - (P.groupT or 0) > 0.5 then
+	if maxP == 0 then return end
+	if now - (P.groupT or 0) > 0.75 then
 		P.groupT = now
 		P.Regroup()
 	end
 	for _, pr in pairs(P.list) do
-		if now - (pr.dataT or 0) > 0.5 then
+		if now - (pr.dataT or 0) > 1.5 then
 			pr.dataT = now
 			pr.lights = G.MapLights and G.MapLights.Pick(pr.pos, 4, pr.key) or nil
 			P.WriteData(pr.rt, pr.pos, pr.radius, pr.valid, pr.lights)
 		end
 	end
+	-- Avoid triggering a full 3D RenderView during frame hitches or back-to-back during combat bursts
+	if now < (P.nextFaceT or 0) then return end
+	local govP = G.Gov and (G.Gov.p or 0) or 0
+	local btLv = G.Battle and (G.Battle.level or 0) or 0
+	if FrameTime() > 0.035 then return end
 	local budget = G.cv.reflbudget and G.cv.reflbudget:GetFloat() or 20
-	if G.Gov and (G.Gov.p or 0) > 0.8 then budget = budget * 0.25 end
+	if govP > 0.5 then budget = budget * 0.25 end
 	P.tokens = math.min((P.tokens or 0) + budget * dt, math.max(budget * 0.5, 8))
 	if P.tokens <= 0 then return end
+	local skipRefresh = govP > 0.35 or btLv > 0.25
 	local best, bf, bw = nil, nil, -1
 	for _, pr in pairs(P.list) do
-		for f = 1, 6 do
-			local age = now - pr.faceT[f]
-			if age > 0.3 then
-				local w = age * (pr.score or 1) * (P.FACE_DIR[f]:Dot(pr.n) < -0.7 and 0.25 or 1)
-				if w > bw then best, bf, bw = pr, f, w end
+		if not (pr.valid and skipRefresh) then
+			-- Once all 6 faces of a room probe are rendered, environment lighting changes slowly (8 s refresh, not 0.3 s!)
+			local minAge = pr.valid and 8.0 or 0.3
+			for f = 1, 6 do
+				local age = now - pr.faceT[f]
+				if age > minAge then
+					local w = age * (pr.score or 1) * (P.FACE_DIR[f]:Dot(pr.n) < -0.7 and 0.25 or 1)
+					if w > bw then best, bf, bw = pr, f, w end
+				end
 			end
 		end
 	end
@@ -297,6 +325,7 @@ function P.Step()
 	local t0 = SysTime()
 	if not P.RenderFace(best, bf) then return end
 	best.faceT[bf] = now
+	P.nextFaceT = now + (best.valid and 0.35 or 0.15)
 	if not best.valid then
 		local all = true
 		for f = 1, 6 do if best.faceT[f] < -1e8 then all = false break end end
@@ -316,8 +345,13 @@ end
 -- (PostRender): after a render.RenderView the global EyeAngles() / EyePos() keep that view until the next main view
 -- starts, and weapon bases read them for the viewmodel's sway (ARC9: EyeAngles() - last EyeAngles() every frame), so
 -- each probe face jerked the gun. The main view that follows RenderScene puts the render context back.
+local probeFrame = -1
 local function ProbeStep()
 	if P.rendering then return end
+	if G.U and G.U.IsSecondaryPass and G.U.IsSecondaryPass() then return end
+	local f = FrameNumber()
+	if probeFrame == f then return end
+	probeFrame = f
 	local ok, err = pcall(P.Step)
 	if not ok then
 		P.rendering = false
@@ -327,7 +361,7 @@ local function ProbeStep()
 	end
 end
 hook.Remove("PostRender", "ghmpb_probes")
-hook.Add("RenderScene", "ghmpb_probes", function() ProbeStep() end)
+hook.Add("RenderScene", "ghmpb_probes", ProbeStep)
 -- while a probe view renders, the viewmodel and the camera keep their values: a weapon base must not step its
 -- viewmodel springs (sway, inertia, look) with a probe view's angles (ArcCW / ARC9 tremor)
 hook.Add("CalcViewModelView", "ghmpb_probes", function(wep, vm, oldPos, oldAng, pos, ang)

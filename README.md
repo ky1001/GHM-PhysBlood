@@ -16,7 +16,7 @@ GitHub Actions. It replaces the old Google Drive download.
 |---|---|
 | `addon/ghm_physblood/` | The Garry's Mod addon: `lua/autorun/ghm_physblood.lua` loads every module in `lua/ghm_physblood/` (56 files, about 28,500 lines of Lua). Same code as the Workshop addon, without its textures and models. |
 | `shadersrc/` | HLSL source of the GPU simulation and shading (Shader Model 3, Source SDK `screenspace_general` style). The core is in `ghmpb_sim_main.h`, `ghmpb_shade.h`, `ghmpb_surface_main.h`, `ghmpb_surf_split.h`, `ghmpb_body_main.h`, `ghmpb_common.h` and `ghmpb_dust.h`; the `*_ps30.hlsl` / `*_vs30.hlsl` files are thin wrappers. |
-| `prebuilt/shaders/fxc/` | The 34 compiled shaders (`ghmpbc02_*.vcs`, Shader Model 3) that go into the Workshop addon and the shader pack. |
+| `prebuilt/shaders/fxc/` | The 39 compiled shaders (`ghmpbc03_*.vcs`, Shader Model 3) that go into the Workshop addon and the shader pack. |
 | `native/` | `ghm_physblood.cpp`: the optional C++ module (`require("ghmpb_native_v6")`): droplet solver, culling, wet-floor grid and corpse look-ups; and `build.sh` to build it. |
 | `installer/` | The plain-batch installer and uninstaller that ship in the shader pack. |
 | `tools/` | Pack builder, shader manifest writer, texture and spatter-data generators. |
@@ -34,7 +34,7 @@ What the zip contains:
 
 | File | What it does |
 |---|---|
-| `garrysmod/shaders/fxc/ghmpbc02_*.vcs` | Compiled GPU shaders. Garry's Mod loads them through its `screenspace_general` material; they run on the graphics card only. |
+| `garrysmod/shaders/fxc/ghmpbc03_*.vcs` | Compiled GPU shaders. Garry's Mod loads them through its `screenspace_general` material; they run on the graphics card only. |
 | `garrysmod/lua/bin/gmcl_ghmpb_native_v6_win32.dll`, `_win64.dll` | Optional C++ module, built in GitHub Actions from `native/ghm_physblood.cpp`. It talks to the game only through the public GMod Lua API, imports nothing but `KERNEL32.dll` and `msvcrt.dll` (the build log prints the import table), and does no networking or file access. |
 | `Install_GHM_PhysBlood_Shaders.bat` | Plain batch file (no PowerShell, nothing encoded, no downloads). Finds Garry's Mod, shows the folder, asks, then copies the two folders above. Deletes nothing. |
 | `Uninstall_GHM_PhysBlood_Shaders.bat` | Removes exactly those files after asking. |
@@ -63,7 +63,7 @@ bash tools/make_pack.sh           # -> dist/GHM_PhysBlood_Shaders_<version>.zip
 ```
 
 **Shaders:** compile the `*_ps30.hlsl` / `*_vs30.hlsl` wrappers with Valve's ShaderCompile from the Source SDK 2013
-(output prefix `ghmpbc02_`), or with the Windows SDK's `fxc /T ps_3_0 /E main`. The world film shaders (`surface`,
+(output prefix `ghmpbc03_`), or with the Windows SDK's `fxc /T ps_3_0 /E main`. The world film shaders (`surface`,
 `surfstatic`, `surfbase`, `surfcoat`) sit at the edge of ps_3_0 and are compiled at the default optimisation level (/O1);
 the world solver (`sim`) and the body film shaders (`bodyfilm`, `bodystatic`) at /O3. Compiled this way the sources give
 byte-identical shaders to the ones in `prebuilt/` (checked up to 1.26.13; the 2.0.1 shaders were compiled from these

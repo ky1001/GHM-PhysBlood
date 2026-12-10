@@ -132,26 +132,30 @@ local function Scan(now)
 	for k, list in pairs(F.notes) do
 		if not cells[k] and (list[1] and now - list[1].t > 10 or not list[1]) then F.notes[k] = nil end
 	end
-	local living = F.LivingRagdolls()
-	F.living = {}
-	for r in pairs(living) do if IsValid(r) then F.living[#F.living + 1] = r end end
-	for ent, d in pairs(E.domains) do
-		local died = nil
-		if IsValid(ent) and (ent:IsRagdoll() or ent:GetClass() == "prop_ragdoll") then died = F.DeathTime(ent, living) end
-		if died ~= nil then
-			local key = "b" .. tostring(ent)
-			seen[key] = true
-			local sw = F.swarms[key]
-			if not sw then
-				sw = { key = key, kind = "body", ent = ent, t0 = math.min(died or now, now), flies = {}, spots = {}, probeT = 0,
-					buzzT = now + math.Rand(2, 5) }
-				sw.outdoors = Outdoors(ent:WorldSpaceCenter())
-				F.swarms[key] = sw
-				F.stats.swarms = F.stats.swarms + 1
+	if next(E.domains) ~= nil then
+		local living = F.LivingRagdolls()
+		F.living = {}
+		for r in pairs(living) do if IsValid(r) then F.living[#F.living + 1] = r end end
+		for ent, d in pairs(E.domains) do
+			local died = nil
+			if IsValid(ent) and (ent:IsRagdoll() or ent:GetClass() == "prop_ragdoll") then died = F.DeathTime(ent, living) end
+			if died ~= nil then
+				local key = "b" .. tostring(ent)
+				seen[key] = true
+				local sw = F.swarms[key]
+				if not sw then
+					sw = { key = key, kind = "body", ent = ent, t0 = math.min(died or now, now), flies = {}, spots = {}, probeT = 0,
+						buzzT = now + math.Rand(2, 5) }
+					sw.outdoors = Outdoors(ent:WorldSpaceCenter())
+					F.swarms[key] = sw
+					F.stats.swarms = F.stats.swarms + 1
+				end
+				sw.pos, sw.n = ent:WorldSpaceCenter(), Vector(0, 0, 1)
+				sw.cap = 9
 			end
-			sw.pos, sw.n = ent:WorldSpaceCenter(), Vector(0, 0, 1)
-			sw.cap = 9
 		end
+	else
+		F.living = {}
 	end
 	for key, sw in pairs(F.swarms) do
 		if not seen[key] then F.swarms[key] = nil end
@@ -384,6 +388,11 @@ function F.Update()
 		return
 	end
 	local now = CurTime()
+	if next(F.swarms) == nil and G.HasAnyBlood and not G.HasAnyBlood() then
+		F.stats.flies, F.stats.landed = 0, 0
+		F.lastT = now
+		return
+	end
 	if now >= nextScan then
 		nextScan = now + 2
 		local ok, err = pcall(Scan, now)

@@ -114,10 +114,16 @@ struct PS_OUTPUT { float4 state : COLOR0; float4 acc : COLOR1; float4 aux : COLO
 float pinNoise(float2 uv)
 {
 	float2 p = uv / C0.xy + C12.yz;
+#if GHMPB_SIMBODY
+	// crisp multi-octave micro-pinning so body streams split into fine narrow branching fingers like faces
+	float n = 0.50 * ghmpb_vnoise(p * 0.16) + 0.32 * ghmpb_vnoise(p * 0.48 + 17.0) + 0.18 * ghmpb_vnoise(p * 1.25 + 41.0);
+	return lerp(0.42, 1.88, n * n * (3.0 - 2.0 * n));
+#else
 	// broad lobes (~10 texels) with a little fine grain: irregular but rounded outlines
 	float n = 0.65 * ghmpb_vnoise(p * 0.09) + 0.25 * ghmpb_vnoise(p * 0.27 + 17.0) + 0.1 * ghmpb_vnoise(p * 0.8 + 41.0);
 	// (world patches: a slightly narrower range - the weakest spots of a front decide how thin a levelled pool gets)
-	return lerp(SIM_HF ? 0.6 : 0.45, 1.75, n * n * (3.0 - 2.0 * n));
+	return lerp(0.6, 1.75, n * n * (3.0 - 2.0 * n));
+#endif
 }
 
 // depth of a texel below the water surface (u; < 0 above it, -1e4 without water)
@@ -284,7 +290,7 @@ float edgeT(float hi, float hj, float4 fi, float4 fj, float2 vi, float2 vj, floa
 	         // creep faster along the grid axes and pinned pools come out as octagons / hexagons
 	         // (1.19.0b, bodies: 1.3 - runs down skin and clothes spread a little sideways, wider and less even, instead of one
 	         // thin streak of the same width all the way down)
-	         * ((w < 0.99) ? lerp(GHMPB_SIMBODY ? 2.15 : 1.8, 0.7071, press) : 1.0);
+	         * ((w < 0.99) ? lerp(GHMPB_SIMBODY ? 2.35 : 1.8, 0.7071, press) : 1.0);
 	// surface geometry at the contact line: kI / kJ = concavity of the two texels (+ joint bottom / crease,
 	// - edge / ridge)
 	float kR = fwd ? kJ : kI;
