@@ -54,7 +54,8 @@ if '--shaders-only' not in sys.argv:
     save('Droplets_x64', {'garrysmod/lua/bin/'+solver: native/'out'/solver, 'README.txt':native/'README.txt'})
     renderer = 'gmcl_ghmpb_remix_win64.dll'
     files = {'garrysmod/lua/bin/'+renderer:remix/renderer, 'README.txt':remix/'INSTALL.txt', 'THIRD_PARTY.txt':remix/'THIRD_PARTY.txt'}
-    for name in ('mod.usda','pool.dds','pool_rough.dds','pool_km.dds','pool_km_rough.dds','wall_sheen.dds','air_transmission.dds'):
+    for name in ('mod.usda','pool.dds','pool_rough.dds','pool_km.dds','pool_km_rough.dds','wall_sheen.dds','air_transmission.dds',
+                 'film_rough.dds','film_wall_color.dds','film_wall_rough.dds','pool_skin.dds'):
         files['rtx-remix/mods/ghm_physblood/'+name] = remix/'materials'/name
     save('RTX_Remix_x64',files)
 

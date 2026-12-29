@@ -100,6 +100,31 @@ R.CELL_TALL = 3
 local FEED_W = { [0] = 1.0, [1] = 1.0, [3] = 0.55, [6] = 0.6 }
 R.FEED_W = FEED_W
 
+local function NativeFilm()
+	return G.Lite and G.Lite.remix and ghmpb_remix and ghmpb_remix.FlatFilm and G.Remix.FlatRuns()
+end
+
+local function NativeTrail(h)
+	local z=h.N.z
+	return (z>=-.35 and z<.63 or z>.70 and z<=.966 and ghmpb_remix.SlopeRuns)
+		and (not h.info or h.info.HitWorld~=false)
+end
+
+local function SlopeOutlet(p, pos, radius, btype, now)
+	local nearest, best
+	for _, h in ipairs(R.heads) do
+		if h.rxOrigin and not h.dead and h.rxUntil > now and h.plane == p.plane
+			and h.btype == (btype or 0) and h.N:Dot(p.N) > .9999 then
+			local reach = min(2, 1.18 * min(radius, h.rxRadius))
+			local d2 = h.rxOrigin:DistToSqr(pos)
+			if d2 < reach * reach and (not best or d2 <= best) then
+				nearest, best = h, d2
+			end
+		end
+	end
+	return nearest
+end
+
 function R.Feed(p, pos, vol, radiusU, kind, tr, oxy, btype)
 	if R.noFeed or Amount() <= 0 or not p or not vol or vol < 0.5 then return 0 end
 	local N = p.N
@@ -125,12 +150,18 @@ function R.Feed(p, pos, vol, radiusU, kind, tr, oxy, btype)
 	T:Normalize()
 	radiusU = math.max(radiusU or 0.1, 0.05)
 	local nLat = math.Clamp(floor(2 * radiusU / c + 0.5), 1, 5)
+	local slope = kind == 1 and N.z > .7 and (not tr or tr.HitWorld ~= false) and NativeFilm()
+	local wall = p.rxContact and radiusU >= .72 and N.z < .63 and NativeFilm()
+	if slope then nLat = math.Clamp(floor(radiusU / (c * 3.5) + .2), 1, 3) end
+	local joined = slope and nLat == 1
+	local outlet = joined and SlopeOutlet(p, pos, radiusU, btype, now)
+	local origin = outlet and outlet.rxOrigin or pos
 	local laneW = math.min(c, 2 * radiusU / nLat)
 	local taken = 0
 	local spawnable = kind == 0 or kind == 1 or (kind == 3 and vol > 6) or kind == 6
 	for k = 1, nLat do
 		local off = (k - (nLat + 1) / 2) * (2 * radiusU / nLat)
-		local q = pos + T * off
+		local q = origin + T * off
 		local u, v = q:Dot(T), q:Dot(D)
 		local key = CellKey(floor(u / c), floor(v / ct))
 		local cell = cells[key]
@@ -147,8 +178,27 @@ function R.Feed(p, pos, vol, radiusU, kind, tr, oxy, btype)
 			if excess > vStop * 0.9 + 0.8 then
 				local y = sqrt(max(radiusU * radiusU - off * off, 0)) * 0.85
 				local at = q + D * y
-                if p.rxContact then at=pos+(at-pos)*p.rxContact end
-				if Spawn(p, at, excess, oxy, btype, Info(tr, p), D, steep) then
+                if p.rxContact then at=pos+(at-pos)*(p.rxContact*(wall and .69 or 1)) end
+				local fed = false
+				if outlet and outlet.pos:DistToSqr(at) < .64 then
+					local total = outlet.vol + excess
+					outlet.oxy = (outlet.oxy * outlet.vol + (oxy or .75) * excess) / total
+					outlet.vol, outlet.rxUntil = total, now + 2
+					R.stats.merged = R.stats.merged + 1
+					fed = true
+				elseif Spawn(p, at, excess, oxy, btype, Info(tr, p), D, steep) then
+					if joined then
+						local head = R.heads[#R.heads]
+						head.rxOrigin = outlet and origin or Vector(origin)
+						head.rxRadius, head.rxUntil = radiusU, now + 2
+					elseif wall then
+						local head=R.heads[#R.heads]
+						head.rxCenter=pos:Dot(T)
+						head.rxSpread=min(3,radiusU)
+					end
+					fed = true
+				end
+				if fed then
 					cell.v = cell.v - excess
 					taken = taken + excess
 				end
@@ -191,6 +241,11 @@ end
 local function Trail(h, final)
 	if h.acc <= 0.02 then h.acc = 0 return end
 	local w = Width(h.vol, h.wm) * (h.slide and 0.75 or 1)
+	if h.rxCenter then
+		local taper=math.Clamp(1-h.dist/(h.rxSpread*2.35),0,1)
+		local sheet=taper*taper*(3-2*taper)*min(1,h.vol/47)
+		w=w+2*MM*h.rxSpread*.68*sheet
+	end
 	local path = h.last - h.pos
 	-- (1.26.6) 15 % stain (was 38 %: the trails looked dry at once)
 	G.Surfaces.Impact(h.pos, h.N, path, w * 0.5 / MM, h.acc, 7, 0, 1, 0.15, h.info, h.oxy, h.btype)
@@ -284,6 +339,7 @@ local function Move(h, dir, ds)
 			local nD = Downhill(nN)
 			if nD and nN.z <= 0.966 and nN.z >= -0.35 then
 				h.N, h.D = nN, nD
+				h.rxOrigin, h.rxCenter = nil, nil
 				h.wm = WMul(nN)
 				h.T = nN:Cross(nD) h.T:Normalize()
 				h.steep = sqrt(max(1 - nN.z * nN.z, 0.05))
@@ -516,6 +572,7 @@ local function StepHeads(dt)
 	local coagT = G.cv.coag:GetBool() and G.CoagTime() or 1e9
 	local visc = G.cv.viscosity:GetFloat()
 	local now = CurTime()
+	local filmReady=NativeFilm()
 	for _, h in ipairs(R.heads) do
 		if h.slide and not h.dead then
 			StepSlide(h, dt)
@@ -535,7 +592,10 @@ local function StepHeads(dt)
 			else
 				local ex = (h.vol - vStop) / 25
 				local v = 1.8 * sqrt(math.min(ex, 6)) * h.steep ^ 0.8 * (1.2 - 0.45 * rough) * (1 - 0.75 * clot) / math.max(visc, 0.3) * speedMul
-				local lat = ((h.noMergeT or 0) < now) and TrailAhead(h) or nil
+				if h.N.z>.70 and filmReady then
+                    v=v*(.53+.25*h.steep)
+                end
+                local lat = ((h.noMergeT or 0) < now) and TrailAhead(h) or nil
 				local loss = 1
 				local onTrail = lat and abs(lat) < 0.3
 				if lat then
@@ -560,8 +620,13 @@ local function StepHeads(dt)
 					h.steer = h.steer * exp(-ds * (lat and 0.3 or 1.2))
 					h.theta = math.Clamp(wave * (onTrail and 0.2 or 1) + h.steer, -0.45, 0.45)
 					if G.Lite and G.Lite.remix then
-                    h.theta=G.Remix.WallSteer(h,ds,h.theta)
-                else h.theta=steerBank(h,ds,h.theta) end
+						h.theta=G.Remix.WallSteer(h,ds,h.theta)
+						if h.rxCenter and filmReady then
+							local target=math.Clamp((h.rxCenter-h.pos:Dot(h.T))*.78,-.36,.36)
+							local guide=math.Clamp(1-h.dist/(h.rxSpread*3.1),0,1)
+							h.theta=h.theta*(1-.72*guide)+target*guide
+						end
+					else h.theta=steerBank(h,ds,h.theta) end
 					local dir = h.D * math.cos(h.theta) + h.T * math.sin(h.theta)
 					if Move(h, dir, ds) then
 						h.dist = h.dist + ds
@@ -573,10 +638,11 @@ local function StepHeads(dt)
 						h.acc = h.acc + dv
 						h.dirW = dir
 						if h.dist - h.lastTrail > 0.15 then h.lastTrail = h.dist TrailAdd(h) end
-						if h.sinceStamp >= TrailStep() then Trail(h) end
+						local step=filmReady and NativeTrail(h) and (h.N.z>.70 and .54 or .39) or TrailStep()
+						if h.sinceStamp >= step then Trail(h) end
 						-- 1.26.0: a full rivulet forks at bumps and pores of the wall: part of it splits off sideways and runs
 						-- its own way (smooth walls rarely, rough plaster / brick more often)
-						if not onTrail and h.vol > vStop * 2.2 + 6 and #R.heads < MaxHeads() - 4 and (h.forks or 0) < 3
+						if not onTrail and (not h.rxOrigin or h.dist > 1.75 * h.rxRadius) and (not h.rxCenter or h.dist>2*h.rxSpread) and h.vol > vStop * 2.2 + 6 and #R.heads < MaxHeads() - 4 and (h.forks or 0) < 3
 							and math.random() < ds * (0.025 + 0.1 * rough) then
 							local part = h.vol * U.RandRange(0.3, 0.45)
 							local side = (math.random() < 0.5) and -1 or 1
@@ -608,12 +674,15 @@ local function StepHeads(dt)
 			if not a.dead and (a.noMergeT or 0) < now then
 				for j = i + 1, n do
 					local b = R.heads[j]
-					if not b.dead and b.plane == a.plane and (b.noMergeT or 0) < now then
+					if not b.dead and b.plane == a.plane and (b.noMergeT or 0) < now and (not (a.rxOrigin or b.rxOrigin) or a.btype == b.btype) then
 						local mr = math.max(0.3, 0.5 * (ws[i] + ws[j]) / MM)
 						if a.pos:DistToSqr(b.pos) < mr * mr then
 							local keep, gone, kk = a, b, i
 							if b.pos.z < a.pos.z then keep, gone, kk = b, a, j end
 							Trail(gone, true)
+							if gone.rxCenter and (not keep.rxCenter or keep.rxSpread<gone.rxSpread) then
+								keep.rxCenter,keep.rxSpread=gone.rxCenter,gone.rxSpread
+							end
 							keep.vol = keep.vol + gone.vol
 							gone.vol = 0
 							gone.dead = true
@@ -666,8 +735,9 @@ end
 -- to 8 mm standing off the surface). The last argument marks it as lying on a surface (lit by the surface's light)
 function R.Draw(add)
 	local MMU = G.MM_TO_UNITS
+	local filmReady=NativeFilm()
 	for _, h in ipairs(R.heads) do
-		if not h.dead and h.vol > 0.5 then
+		if not h.dead and h.vol > 0.5 and not (filmReady and NativeTrail(h)) then
 			local r = math.min((h.vol / 4.18879) ^ (1 / 3) * 0.85, Width(h.vol, h.wm) * 0.3, 1.5)
 			local p = h.pos + h.N * (r * MMU * 0.3)
 			local d = h.dirW or h.D

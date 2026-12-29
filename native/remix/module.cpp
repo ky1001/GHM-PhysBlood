@@ -61,6 +61,7 @@ struct Tile {
     float first=0,last=0,refresh=0,vol=0,scale=0;
     bool pending=false,settled=false,priority=false;
     int waiting=0,gridVersion=0;
+    float peak=0,mass=0,flow=0;
     std::unique_ptr<FloorMap> grid;
     Texture layers[2][3],force;
     ComPtr<ID3D11Texture2D> stage;
@@ -69,12 +70,23 @@ struct Tile {
 };
 constexpr float Pitch=.16f, Span=60*Pitch;
 constexpr int WallCap=48;
+static float dot(V a,V b){return a.x*b.x+a.y*b.y+a.z*b.z;}
 struct Wall : Tile {
     V normal{},u{},v{},base{};
     int ix=0,iy=0,bt=0;
     float plane=0,until=0,pin=.06f,seen=0,rate=4,invDry=.001f;
     bool dirty=false;
     std::array<F,N*N> drops{};
+    std::array<uint8_t,N*N> runoff{};
+    float coverageAt(V pos)const{
+        V rel=pos+base*(-1);
+        float x=dot(rel,u)/Pitch+2.f,y=dot(rel,v)/Pitch+2.f;
+        if(x<2.f||y<2.f||x>=N-2||y>=N-2)return 0;
+        int k=int(x)+N*int(y);
+        float a=x-int(x),b=y-int(y);
+        return ((runoff[k]*(1.f-a)+runoff[k+1]*a)*(1.f-b)
+               +(runoff[k+N]*(1.f-a)+runoff[k+N+1]*a)*b)/255.f;
+    }
     struct Substrate{float bed=0,rough=.5f;};
     std::array<Substrate,N*N> substrate{};
     int left=N,right=0,top=N,bottom=0;
@@ -86,7 +98,6 @@ struct Mark{
     int mask,bt;
     relief::Projection projection;
 };
-static float dot(V a,V b){return a.x*b.x+a.y*b.y+a.z*b.z;}
 static V cross(V a,V b){return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};}
 static float sat(float a){return std::clamp(a,0.f,1.f);}
 struct WallStats {
@@ -109,7 +120,7 @@ struct Renderer {
     }
     HMODULE host=nullptr;
     remixapi_Interface api{};
-    remixapi_MaterialHandle film=nullptr,liquid=nullptr,wetWall=nullptr,wetGlaze=nullptr;
+    remixapi_MaterialHandle film=nullptr,liquid=nullptr,wetWall=nullptr;
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11ComputeShader> step,deposit;
@@ -121,10 +132,20 @@ struct Renderer {
     std::vector<float> saturation;
     std::vector<F> cells=std::vector<F>(N*N);
     Stats stats;
+    Stats snapshot() const {
+        Stats all=stats;
+        for(const auto& t:tiles)if(t){
+            all.peak=std::max(all.peak,t->peak);
+            all.mass+=t->mass;
+            all.flow+=t->flow;
+        }
+        return all;
+    }
     int frame=-1,updates=0,reserved=0,added=0;
     bool ready=false;
     char status[180]="not started";
-    std::wstring albedo,rough,wallRough;
+    std::wstring albedo,rough,wallRough,bodyColor,wallColor;
+    std::array<float,N*N> wallCoverage{},wallDepth{},wallSurface{};
     void check(long result,const char* stage) {
         if(result) {
             snprintf(status,sizeof status,"%s failed 0x%08lx",stage,result);
@@ -171,7 +192,15 @@ struct Renderer {
         V along=s.u,across=cross(s.n,s.u);
         float ax=dot(u,along),ay=dot(v,along),bx=dot(u,across),by=dot(v,across);
         float px=dot(s.pos,u),py=dot(s.pos,v),d=dot(s.pos,s.n);
-        float ex=std::abs(ax)*s.hu+std::abs(bx)*s.hv+.16f,ey=std::abs(ay)*s.hu+std::abs(by)*s.hv+.16f;
+        if(s.mask==7&&s.n.z>.7f)d-=.021f;
+        static constexpr float core[]={.30f,.53f,.56f,.63f,.38f,.46f,.893f};
+        const float q=s.mask<=6?core[s.mask]:s.mask==14?.75f:0.f;
+        const float size=q*std::sqrt(s.hu*s.hv);
+        const bool bead=q>0 && s.mask!=6 && size<.45f;
+        const float er=bead?std::max(.173f,size*1.197f):0.f;
+        const bool capsule=s.mask==7;
+        const float reach=bead?3.f*er:capsule?.25f:s.mask==6?.16f+.42f*size:.16f;
+        float ex=std::abs(ax)*s.hu+std::abs(bx)*s.hv+reach,ey=std::abs(ay)*s.hu+std::abs(by)*s.hv+reach;
         int x0=int(std::floor((px-ex-.32f)/Span)),x1=int(std::floor((px+ex+.32f)/Span));
         int y0=int(std::floor((py-ey-.32f)/Span)),y1=int(std::floor((py+ey+.32f)/Span));
         const auto* mask=alphaMasks[s.mask];
@@ -185,25 +214,55 @@ struct Renderer {
             for(int y=top;y<=bot;++y)for(int x=l;x<=r;++x){
                 float xx=ox+(x-2)*Pitch,yy=oy+(y-2)*Pitch;
                 float a=(ax*xx+ay*yy)/s.hu,b=(bx*xx+by*yy)/s.hv;
-                if(a<s.u0||a>s.u1||b<s.v0||b>s.v1)continue;
                 float m;
-                if(s.mask==7){
-                    float across=std::abs(b)*s.hv;
-                    float half=std::max(.067f,.204f*s.hv);
-                    float end=std::max(0.f,std::abs(a)*s.hu-s.hu+half*.81f);
-                    m=sat(.50f+(half-std::sqrt(across*across+end*end))/.15f);
-                }else{
+                if(bead){
+                    if((a<s.u0&&s.u0>-.999f)||(a>s.u1&&s.u1<.999f)||(b<s.v0&&s.v0>-.999f)||(b>s.v1&&s.v1<.999f))continue;
+                    float dy=(yy-.36f*er)/(1.49f*er);
+                    float dx=(xx+.112f*dy*er*std::sin(.71f*px-.53f*py))/(er*(1.015f-.265f*sat(dy)));
+                    float rr=dx*dx+dy*dy;
+                    if(rr>=2.89f)continue;
+                    float t=sat(1.f-rr*.345f);
+                    m=t*t;
+                }else if(capsule){
+                    if((a<s.u0&&s.u0>-.999f)||(a>s.u1&&s.u1<.999f)||(b<s.v0&&s.v0>-.999f)||(b>s.v1&&s.v1<.999f))continue;
+                    float half=std::max(.112f,(s.n.z>.7f?.257f:.232f)*s.hv);
+                    if(s.n.z<.7f && half>.27f)half=std::min(s.hu,half+.126f*(s.hv-1.18f));
+                    float tip=std::max(0.f,std::abs(a)*s.hu-std::max(0.f,s.hu-half));
+                    float side=b*s.hv;
+                    float pin=.055f*std::sin((py+yy)*3.31f+(px+xx)*2.59f);
+                    half*=1.f+pin;
+                    float d=std::sqrt(side*side+tip*tip);
+                    float smooth=sat(.5f+(half-d)/(.155f+.46f*half));
+                    m=smooth*smooth*(3.f-2.f*smooth);
+                }else if(s.mask==6?((a<s.u0&&s.u0>-.999f)||(a>s.u1&&s.u1<.999f)||
+                                  (b<s.v0&&s.v0>-.999f)||(b>s.v1&&s.v1<.999f)):
+                                  (a<s.u0||a>s.u1||b<s.v0||b>s.v1))continue;
+                else{
                     int tx=std::clamp(int(64*(a+1)),0,127),ty=std::clamp(int(64*(1-b*s.flip)),0,127);
                     m=mask[ty*128+tx]/255.f;
+                    if(q>0){
+                        float d=std::sqrt(a*a+b*b)/q;
+                        float support=sat((1.20f-d)*1.79f);
+                        if(s.mask==6){
+                            float angle=std::atan2(yy,xx);
+                            float a0=s.pos.x*.42f+s.pos.y*.31f+s.pos.z*.27f;
+                            float extent=.976f+.071f*std::sin(3*angle+a0)+.061f*std::cos(5*angle-a0)
+                                              +.042f*std::sin(11*angle+2*a0)+.029f*std::cos(18*angle-a0);
+                            float hang=std::max(0.f,yy/std::max(.03f,size));
+                            float rel=std::sqrt(std::max(0.f,d*d-.188f*hang*hang))/std::max(.77f,extent+.092f*m);
+                            float absorb=sat((1.17f-rel)*1.24f);
+                            m=absorb*(.81f+.19f*m);
+                        }else m=std::max(m,support*.93f);
+                    }
                 }
-                if(m<.13f)continue;
+                if(m<((bead||capsule)?.018f:.13f))continue;
                 if(!w){
                     w=wallFor(i,j,s,u,v,d);
                     if(!w){++ws.limited;return hit?serial:0;}
                     w->first=s.now;w->dirty=true;w->settled=false;w->stamp[s.mask>=16]=serial;
                     if(w->until<s.now+s.dry){w->until=s.now+s.dry;w->invDry=1/s.dry;}
                     float roughness=s.projection.map?s.projection.map->rough.at(s.projection.x,s.projection.y):.5f;
-                    w->pin=s.pin*(.56f+.88f*roughness);w->rate=s.speed*(1.26f-.52f*roughness);
+                    w->pin=s.pin*(.56f+.88f*roughness);w->rate=s.speed*(1.26f-.52f*roughness)*(s.n.z>.7f?std::sqrt(1.f-s.n.z*s.n.z):1.f);
                     w->left=std::min(w->left,l);w->right=std::max(w->right,r);
                     w->top=std::min(w->top,top);w->bottom=std::max(w->bottom,bot);
                 }
@@ -260,40 +319,70 @@ struct Renderer {
     }
     void wallMesh(Wall& w,float now){
         vertices.clear();indices.clear();saturation.clear();
-        constexpr float threshold=.28f;
+        constexpr float threshold=.111f;
         std::array<int,N*N> refs;refs.fill(-1);
-        auto cover=[&](int k){return cells[k].z;};
-        auto depth=[&](int k){
-            float d=std::max(0.f,cells[k].x+.29f*cells[k].y);
-            return (d*2.7f/(d+2.7f))*std::sqrt(sat(cover(k)*1.14f));
-        };
-        auto surface=[&](int k){
-            float d=depth(k);
-            return .68f*d+.32f*sat(cover(k))+.28f*w.substrate[k].bed/(1+3*d);
-        };
+        const int yl=std::max(2,w.top-2),yh=std::min(N-3,w.bottom+1);
+        const int xl=std::max(2,w.left-2),xh=std::min(N-3,w.right+1);
+        for(int y=yl;y<=yh+1;++y)for(int x=xl;x<=xh+1;++x){
+            int k=y*N+x;
+            float axial=cells[k-N].z+cells[k+N].z+cells[k-1].z+cells[k+1].z;
+            float corners=cells[k-N-1].z+cells[k-N+1].z+cells[k+N-1].z+cells[k+N+1].z;
+            wallCoverage[k]=.412f*cells[k].z+.110f*axial+.037f*corners;
+            if(w.normal.z>.7f)w.runoff[k]=uint8_t(255.f*sat((wallCoverage[k]-threshold)*1.6f)+.5f);
+        }
+        auto cover=[&](int k){return wallCoverage[k];};
+        for(int y=yl-1;y<=yh+2;++y)for(int x=xl-1;x<=xh+2;++x){
+            int k=y*N+x;
+            const auto& c=cells[k];
+            float d=std::max(0.f,c.x+.29f*c.y);
+            d=(d*2.7f/(d+2.7f))*std::sqrt(sat(c.z*1.14f));
+            wallDepth[k]=d;
+            wallSurface[k]=.68f*d+.32f*sat(c.z)+.28f*w.substrate[k].bed/(1+3*d);
+        }
+        auto depth=[&](int k){return wallDepth[k];};
+        auto surface=[&](int k){return wallSurface[k];};
         float life=sat((w.until-now)*w.invDry*4);
         auto emit=[&](int k,int n)->int{
             if(n==k&&refs[k]>=0)return refs[k];
-            float f=n==k?0:sat((cover(k)-threshold)/(cover(k)-cover(n)));
+            float f=n==k?0:std::clamp((cover(k)-threshold)/(cover(k)-cover(n)),.002f,.998f);
             float x=float(k%N-2)+f*float(n%N-k%N),y=float(k/N-2)+f*float(n/N-k/N);
-            float wet=life*sat(cells[k].x/std::max(.0001f,cells[k].x+cells[k].y));
-            float edge=n==k?sat((cover(k)-threshold)*1.68f):0.f;
+            int source=k;
+            if(cells[k].x+cells[k].y<.0001f){
+                float best=0;
+                for(int o:{-1,1,-N,N}){
+                    float amount=cells[k+o].x+cells[k+o].y;
+                    if(amount>best){source=k+o;best=amount;}
+                }
+            }
+            float wet=life*sat(cells[source].x/std::max(.0001f,cells[source].x+cells[source].y));
+            float edge=n==k?sat((cover(k)-threshold)*1.17f):0.f;
             float h=(depth(k)*(1-f)+depth(n)*f)*(.23f+.77f*edge);
             float ax=(surface(k-1)-surface(k+1))*(1-f)+(surface(n-1)-surface(n+1))*f;
             float ay=(surface(k-N)-surface(k+N))*(1-f)+(surface(n-N)-surface(n+N))*f;
-            float strength=(.165f+.085f*wet)/std::sqrt(1.f+ax*ax+ay*ay);
+            float strength=(w.normal.z>.7f?.055f+.108f*wet:.039f+.122f*wet)/std::sqrt(1.f+ax*ax+ay*ay);
+            strength*=.27f+.51f*edge+.26f*wet*edge*(1.f-edge);
             V normal=(w.normal+(w.u*ax+w.v*ay)*strength).unit();
             float sink=1.f-.26f*(w.substrate[k].rough-.5f);
-            V q=w.base+w.u*(x*Pitch)+w.v*(y*Pitch)+w.normal*(.019f+sink*(.010f*edge+.031f*h));
+            float ridge=wet*edge*h/(h+.55f);
+            float offset=w.normal.z>.7f?.013f+.009f*ridge:.010f+sink*(.001f*edge+.026f*ridge);
+            V q=w.base+w.u*(x*Pitch)+w.v*(y*Pitch)+w.normal*offset;
             int i=int(vertices.size());
             if(n==k)refs[k]=i;
-            saturation.push_back(wet);
+            saturation.push_back(wet*edge*sat((h-.16f)*2.0f));
             vertices.emplace_back();
             auto& v=vertices.back();
             v.position[0]=q.x;v.position[1]=q.y;v.position[2]=q.z;
             v.normal[0]=normal.x;v.normal[1]=normal.y;v.normal[2]=normal.z;
-            int level=w.bt?7+w.bt:int(.5f+7*sat(cells[k].w));
-            v.texcoord[0]=(.5f+255.f*std::sqrt(.25f*std::clamp(h*1.52f+.038f,.04f,4.f)))/256.f;
+            int level=w.bt?7+w.bt:int(.5f+7*sat(cells[source].w));
+            float filmU=0;
+            if(n==k){
+                float contact=std::sqrt(edge*(1.47f-.47f*edge));
+                float absorb=h/(h+.46f);
+                if(w.normal.z>.7f)filmU=contact*(21.f+28.f*contact+75.f*absorb);
+                else filmU=contact*(43.f+17.f*contact+47.f*absorb);
+                filmU*=1.f+.17f*(1.f-absorb)*std::clamp(w.substrate[k].bed,-1.f,1.f);
+            }
+            v.texcoord[0]=(.5f+filmU)/256.f;
             float tint=w.bt==0?std::max(wet,.42f+.18f*wet):wet;
             v.texcoord[1]=(level*64+12.5f+39*tint)/1024.f;v.color=0xffffffff;
             return i;
@@ -308,8 +397,8 @@ struct Renderer {
             }
             for(int j=2;j<count;++j){indices.push_back(dst[0]);indices.push_back(dst[j-1]);indices.push_back(dst[j]);}
         };
-        for(int y=std::max(2,w.top-1);y<=std::min(N-3,w.bottom);++y)
-            for(int x=std::max(2,w.left-1);x<=std::min(N-3,w.right);++x){
+        for(int y=yl;y<=yh;++y)
+            for(int x=xl;x<=xh;++x){
                 int k=y*N+x;
                 if(std::max(std::max(cover(k),cover(k+1)),std::max(cover(k+N),cover(k+N+1)))<=threshold)continue;
                 if(cover(k)+cover(k+N+1)>cover(k+1)+cover(k+N)){
@@ -352,7 +441,7 @@ struct Renderer {
                 remixapi_InstanceInfo instance{};
                 instance.sType=REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;instance.mesh=w.mesh;
                 instance.transform.matrix[0][0]=instance.transform.matrix[1][1]=instance.transform.matrix[2][2]=1;
-                instance.doubleSided=1;
+                instance.doubleSided=1; instance.categoryFlags=REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_OPACITY_MICROMAP;
                 check(api.DrawInstance(&instance),"Remix wall draw");ws.draws++;
             }
         }
@@ -395,40 +484,46 @@ struct Renderer {
         check(dev->CreateSamplerState(&samp,&linear),"linear sampler");
         remixapi_MaterialInfoOpaqueEXT pbr{};
         pbr.sType=REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
-        pbr.albedoConstant={1,1,1};pbr.opacityConstant=1;pbr.roughnessConstant=.29f;pbr.roughnessTexture=rough.c_str();
-        pbr.alphaTestType=8;
+        pbr.albedoConstant={1,1,1};pbr.opacityConstant=1;pbr.roughnessConstant=.116f;pbr.roughnessTexture=rough.c_str();
+        pbr.alphaTestType=7;
+        if(fs::is_regular_file(root/L"film_rough.dds")){
+            rough=(root/L"film_rough.dds").wstring();
+            pbr.roughnessTexture=rough.c_str();
+        }
+        pbr.albedoConstant={.74f,.71f,.64f};
+        pbr.useDrawCallAlphaState=0;
+        pbr.blendType_hasvalue=1;
+        pbr.blendType_value=0;
         remixapi_MaterialInfo material{};
         material.sType=REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
-        material.pNext=&pbr;material.hash=0x47484D5052580202ULL;
-        material.albedoTexture=albedo.c_str();
+        material.pNext=&pbr;material.hash=0x47484D5052580d22ULL;
+        bodyColor=(root/L"pool_skin.dds").wstring();
+        material.albedoTexture=fs::is_regular_file(bodyColor)?bodyColor.c_str():albedo.c_str();
         material.spriteSheetRow=material.spriteSheetCol=1;
         material.filterMode=2;material.wrapModeU=material.wrapModeV=3;
         check(api.CreateMaterial(&material,&film),"Remix material");
         if(!film)check(1,"material handle");
+        pbr.blendType_hasvalue=1;
+        wallColor=(root/L"film_wall_color.dds").wstring();
+        material.albedoTexture=fs::is_regular_file(wallColor)?wallColor.c_str():albedo.c_str();
         wallRough=(root/L"wall_sheen.dds").wstring();
+        if(fs::is_regular_file(root/L"film_wall_rough.dds"))wallRough=(root/L"film_wall_rough.dds").wstring();
         pbr.roughnessTexture=fs::is_regular_file(wallRough)?wallRough.c_str():rough.c_str();
-        pbr.roughnessConstant=.34f;
-        pbr.albedoConstant={.78f,.72f,.72f};
-        material.hash=0x47484D5052580204ULL;
+        pbr.roughnessConstant=.144f;
+        pbr.albedoConstant={1.f,.98f,.98f};
+        material.hash=0x47484D5052580d24ULL;
         if(api.CreateMaterial(&material,&wetWall)!=0)wetWall=nullptr;
         remixapi_MaterialInfoTranslucentEXT wet{};
         wet.sType=REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_EXT;
-        wet.transmittanceTexture=albedo.c_str();
-        wet.refractiveIndex=1.115f;wet.transmittanceColor={1,1,1};
-        wet.transmittanceMeasurementDistance=.10f;
-        wet.thinWallThickness_hasvalue=1;wet.thinWallThickness_value=.038f;
-        material.pNext=&wet;material.hash=0x47484D5052580203ULL;
+        wet.refractiveIndex=1.087f;wet.transmittanceColor={1,1,1};
+        wet.transmittanceMeasurementDistance=1.f;
+        wet.thinWallThickness_hasvalue=1;wet.thinWallThickness_value=.0015f;
+        material.pNext=&wet;material.hash=0x47484D5052580c53ULL;
         material.albedoTexture=nullptr;
         if(api.CreateMaterial(&material,&liquid)!=0)liquid=nullptr;
-        if(liquid){
-            wet.refractiveIndex=1.177f;
-            wet.thinWallThickness_value=.047f;
-            material.hash=0x47484D5052580205ULL;
-            if(api.CreateMaterial(&material,&wetGlaze)!=0)wetGlaze=nullptr;
-        }
         try{air.init(api,root);}catch(...){air.errors++;}
         ready=true;
-        snprintf(status,sizeof status,"Remix %d.%d.%d | D3D11 CS5 | %s",REMIXAPI_VERSION_MAJOR,REMIXAPI_VERSION_MINOR,REMIXAPI_VERSION_PATCH,liquid?"layered":"opaque");
+        snprintf(status,sizeof status,"Remix %d.%d.%d | D3D11 CS5 | %s",REMIXAPI_VERSION_MAJOR,REMIXAPI_VERSION_MINOR,REMIXAPI_VERSION_PATCH,liquid?"blended+wet":"feathered");
     }
     bool alive()const{return host&&GetModuleHandleW(L"d3d9.dll")==host;}
     void discard(Tile& t){
@@ -444,7 +539,7 @@ struct Renderer {
     ~Renderer(){
         clear();
         if(air.mist&&alive())api.DestroyMaterial(air.mist);
-        if(wetGlaze&&alive())api.DestroyMaterial(wetGlaze);
+
         if(liquid&&alive())api.DestroyMaterial(liquid);
         if(wetWall&&alive())api.DestroyMaterial(wetWall);
         if(film&&alive())api.DestroyMaterial(film);
@@ -536,107 +631,223 @@ struct Renderer {
         params.c[18]={old>0?t.scale/old:1.f,2.4f,s.oxy,0};
         pass(t,params,true);t.vol=s.vol;
     }
-    float height(float x,float y,float scale,float dryFactor=.32f) const {
-        float a=std::clamp(x/scale+N*.5f-.5f,0.f,float(N-2));
-        float b=std::clamp(y/scale+N*.5f-.5f,0.f,float(N-2));
-        int i=int(a)+int(b)*N;
-        a-=int(a);b-=int(b);
-        auto h=[&](int k){return cells[k].x+dryFactor*std::max(0.f,cells[k].y);};
-        return ((1-a)*h(i)+a*h(i+1))*(1-b)+((1-a)*h(i+N)+a*h(i+N+1))*b;
-    }
+    struct Tap{
+        int k;
+        float a,b;
+        Tap()=default;
+        Tap(float x,float y){
+            x=std::clamp(x+N*.5f-.5f,0.f,float(N-2));
+            y=std::clamp(y+N*.5f-.5f,0.f,float(N-2));
+            k=int(x)+int(y)*N;
+            a=x-int(x);b=y-int(y);
+        }
+        void momentum(const F* h,float& x,float& y)const{
+            h+=k;
+            x=((1-a)*h[0].z+a*h[1].z)*(1-b)+((1-a)*h[N].z+a*h[N+1].z)*b;
+            y=((1-a)*h[0].w+a*h[1].w)*(1-b)+((1-a)*h[N].w+a*h[N+1].w)*b;
+        }
+        float read(const float* h,int offset=0)const{
+            h+=k+offset;
+            return ((1-a)*h[0]+a*h[1])*(1-b)+((1-a)*h[N]+a*h[N+1])*b;
+        }
+    };
+    struct RayTaps{
+        float c,s;
+        std::array<Tap,28> taps;
+    };
+    std::array<float,N*N> heightFilm,solid;
     void build(Tile& t,const Input& s) {
-        constexpr int rays=72,rings=12;
+        static constexpr int subdivisions=4,rays=Rays*subdivisions,rings=10;
         vertices.resize(1+rings*rays);saturation.resize(vertices.size());
         indices.clear();indices.reserve(rays*(2*rings-1)*3);
+        static const auto scan=[](){
+            std::array<RayTaps,rays> samples{};
+            for(int i=0;i<rays;++i){
+                float ang=2*Pi*i/rays;
+                auto& e=samples[i];
+                e.c=std::cos(ang);e.s=std::sin(ang);
+                for(int j=1;j<=28;++j)e.taps[j-1]=Tap(j*e.c,j*e.s);
+            }
+            return samples;
+        }();
+        for(int i=0;i<N*N;++i){
+            float dry=std::max(0.f,cells[i].y);
+            heightFilm[i]=cells[i].x+.32f*dry;
+            solid[i]=cells[i].x+dry;
+        }
         float pitch=t.scale;
-        auto put=[&](Vert& vert,float x,float y,float rad,float h,float depth,float slope,V dir){
-            float a=height(x-pitch,y,pitch)-height(x+pitch,y,pitch);
-            float b=height(x,y-pitch,pitch)-height(x,y+pitch,pitch);
-            V grad=(s.u*a+s.v*b)*(.053f/std::max(pitch,.1f));
-            float rim=std::clamp((rad-.84f)*6.25f,0.f,1.f);
-            float bend=.019f*rad+.225f*rim*rim;
-            float r=.5f,bed=0;
+        float phase=s.pos.x*.317f+s.pos.y*.173f+s.pos.z*.067f;
+        int level=s.bt?s.bt+7:int(.5f+7*sat(s.oxy));
+        const float thicknessLimit=std::clamp(s.target*.092f,.008f,.173f);
+        const float limitMM=thicknessLimit*19.05f;
+        auto put=[&](int i,float x,float y,float contact,float slope,V outward,float edgeWidth,float junction){
+            float roughness=.5f,bed=0;
             if(t.grid){
                 auto& proj=t.grid->find(x,y);
-                if(proj.map)proj.sample(x,y,bed,r);
+                if(proj.map)proj.sample(x,y,bed,roughness);
             }
-            V normal=(s.n+grad+dir*bend).unit();
-            V q=s.pos+s.u*x+s.v*y+s.n*(.026f+slope+.051f*std::min(h,6.f)+(.012f+.009f*bed)*(1-rim));
-            vert.position[0]=q.x; vert.position[1]=q.y; vert.position[2]=q.z;
-            vert.normal[0]=normal.x;vert.normal[1]=normal.y;vert.normal[2]=normal.z;
-            float total=height(x,y,pitch,1.f);
-            float fluid=std::max(0.f,(depth-.32f*total)/.68f);
-            float wet=std::clamp(fluid/std::max(total,.002f),0.f,1.f)*s.wet;
-            saturation[&vert-vertices.data()]=wet;
-            float taper=(1.f-.96f*rim*rim)*(1.f-.19f*rim*(r-.5f));
-            float optical=std::clamp(total*taper,.04f,4.f);
-            int level=int(.5f+7*std::clamp(s.oxy,0.f,1.f));
-            vert.texcoord[0]=(.5f+255.f*std::sqrt(.25f*optical))/256.f;
-            vert.texcoord[1]=((s.bt?s.bt+7:level)*64+12.5f+39.f*wet)/1024.f;
-            vert.color=0xffffffff;
+            float fx=x/pitch,fy=y/pitch;
+            Tap t0(fx,fy);
+            float a,b;
+            if(std::max(std::abs(fx),std::abs(fy))<N*.5f-2.5f){
+                a=t0.read(heightFilm.data(),-1)-t0.read(heightFilm.data(),1);
+                b=t0.read(heightFilm.data(),-N)-t0.read(heightFilm.data(),N);
+            }else{
+                a=Tap(fx-1,fy).read(heightFilm.data())-Tap(fx+1,fy).read(heightFilm.data());
+                b=Tap(fx,fy-1).read(heightFilm.data())-Tap(fx,fy+1).read(heightFilm.data());
+            }
+            float total=t0.read(solid.data());
+            float depth=t0.read(heightFilm.data());
+            float wet=sat((depth-.32f*total)/std::max(.0001f,.68f*total))*s.wet;
+            saturation[i]=wet;
+            float coverage=sat(contact+contact*(1.f-contact)*(.48f*(roughness-.5f)-.64f*bed));
+            float rim=coverage*(1.f-coverage);
+            float wetDepth=std::max(0.f,depth-.32f*total)/.68f;
+            float compression=limitMM/(limitMM+wetDepth);
+            float height=thicknessLimit*(1.f-compression);
+            float rounded=coverage*(2.f-coverage);
+            float surface=(.0015f+.001f*bed+height*wet)*rounded+.016f*wet*rim;
+            float gradScale=(.5f/19.05f)*compression*compression*wet*rounded/std::max(pitch,.015f);
+            V grad=(s.u*a+s.v*b)*std::min(.23f,gradScale+.015f*(1.f-wet));
+            float mx,my;
+            t0.momentum(cells.data(),mx,my);
+            float momentum=std::sqrt(mx*mx+my*my);
+            float disturbance=wet*rounded*momentum/(momentum+.45f+2.6f*wetDepth);
+            V advect=(s.u*mx+s.v*my)*(.038f*disturbance/(momentum+.02f));
+            float bend=2.f*(1.f-coverage)*height+.016f*(1.f-2.f*coverage);
+            float meniscus=std::clamp(bend/edgeWidth,-.02f,.26f)*sat(16.f*rim)*wet;
+            float lip=(meniscus+.105f*rim)*(1.f-.8f*junction);
+            V tangent=grad+advect+outward*lip;
+            V normal=(s.n+tangent*(1.f/std::sqrt(1.f+3.f*dot(tangent,tangent)))).unit();
+            V q=s.pos+s.u*x+s.v*y+s.n*(.0255f+slope+surface);
+            auto& v=vertices[i];
+            v.position[0]=q.x;v.position[1]=q.y;v.position[2]=q.z;
+            v.normal[0]=normal.x;v.normal[1]=normal.y;v.normal[2]=normal.z;
+            float opacityU=255.f*std::sqrt(sat(.25f*total));
+            float c2=coverage*coverage;
+            float optical=42.f*coverage+213.f*c2*(.56f+.44f*c2);
+            float outlet=sat(-2.2f*outward.z);
+            float index=std::min(optical,std::max((53.f+26.f*outlet)*coverage,opacityU));
+            v.texcoord[0]=(.5f+index)/256.f;
+            v.texcoord[1]=(level*64+12.5f+39.f*wet)/1024.f;
+            v.color=0xffffffff;
         };
-        float center=height(0,0,pitch);
-        put(vertices[0],0,0,0,center,center,0,s.u);
-        float phase=s.pos.x*.317f+s.pos.y*.173f+s.pos.z*.067f;
+        put(0,0,0,1,0,s.u,1,0);
+        struct Ray {float c,s,radius,slope,edge;V dir;float junction=0;};
+        Ray ray[rays];
         for(int i=0;i<rays;++i){
-            float ang=2*Pi*i/rays,c=std::cos(ang),sn=std::sin(ang);
-            int k=i/3,l=(k+1)%Rays;
-            float f=(i%3)*(1.f/3);
+            float ang=2*Pi*i/rays,c=scan[i].c,sn=scan[i].s;
+            int k=i/subdivisions,l=(k+1)%Rays;
+            float f=float(i%subdivisions)/subdivisions;
             float extent=s.rr[k]*(1-f)+s.rr[l]*f;
             float slope=s.slope[k]*(1-f)+s.slope[l]*f;
-            float noise=.056f*std::sin(3*ang+phase)+.042f*std::sin(5*ang-phase*2)+.026f*std::cos(9*ang+phase)+.012f*std::sin(13*ang-phase);
-            float front=0;
+            float noise=.050f*std::sin(3*ang+phase)+.033f*std::sin(5*ang-phase*2)+.022f*std::cos(9*ang+phase);
+            float pocket=sat((.38f+std::sin(7*ang-phase)*.51f+std::sin(15*ang+phase)*.36f));
+            noise+=.064f*(pocket*pocket-.26f);
+            float pin=.037f*std::sin(17*ang-phase)+.026f*std::cos(24*ang+phase*2)+.017f*std::sin(32*ang-phase*3);
+            float front=0,prev=0;
             for(int j=1;j<=28;++j){
                 float at=j*pitch;
-                if(height(at*c,at*sn,pitch)>.09f)front=at;
+                float depth=scan[i].taps[j-1].read(heightFilm.data());
+                if(prev>.08f&&depth<=.08f)front=at-pitch*sat((.08f-depth)/(prev-depth));
+                if(depth>.08f)front=at;
+                prev=depth;
             }
-            float radius=extent*std::clamp(.61f+noise*1.38f+.25f*front/std::max(.1f,extent),.50f,.999f);
+            V dir=s.u*c+s.v*sn;
+            float tilt=sat(2.15f*(1.f-s.n.z*s.n.z));
+            float downhill=sat(-dir.z*2.15f);
+            float lobe=downhill*downhill; lobe*=lobe; lobe*=lobe;
+            float draw=tilt*(.235f*lobe-.057f+.019f*downhill+.022f*dir.z);
+            noise*=1.f-.52f*tilt*downhill;
+            float radius=extent*std::clamp(.389f+draw+noise+.85f*pin+.195f*front/std::max(.1f,extent),.31f,.77f);
+            float roughness=.5f,bed=0;
             if(t.grid){
                 float rx=radius*c,ry=radius*sn;
                 auto& proj=t.grid->find(rx,ry);
                 if(proj.map){
-                    float bed,r;proj.sample(rx,ry,bed,r);
-                    radius=std::min(extent,radius*std::clamp(1.f-.17f*bed+.10f*(.5f-r),.9f,1.10f));
+                    proj.sample(rx,ry,bed,roughness);
+                    radius=std::min(extent,radius*std::clamp(1.f-.14f*bed+.13f*(.5f-roughness),.88f,1.10f));
                 }
             }
-            V dir=s.u*c+s.v*sn;
+            ray[i]={c,sn,radius,slope,.254f+pin+.125f*roughness+.162f*pocket,dir};
+        }
+        float joins[rays]{},radii[rays];
+        if(s.n.z>.7f&&s.n.z<=.967f){
+            for(const auto& ptr:walls){
+                if(!ptr||!ptr->mesh||ptr->bt!=s.bt||dot(ptr->normal,s.n)<.9999f)continue;
+                const Wall& runoff=*ptr;
+                V delta=s.pos+runoff.base*(-1);
+                if(std::abs(dot(delta,runoff.normal))>.11f)continue;
+                float limit=Span+s.target*1.65f;
+                if(std::abs(dot(delta,runoff.u))>limit||std::abs(dot(delta,runoff.v))>limit)continue;
+                for(int i=0;i<rays;++i){
+                    const auto& rr=ray[i];
+                    if(rr.dir.z>=-.05f)continue;
+                    V rim=s.pos+rr.dir*rr.radius;
+                    float step=std::min(.28f,.11f*rr.radius);
+                    float overlap=runoff.coverageAt(rim)*.56f
+                        +runoff.coverageAt(rim+rr.dir*step)*.28f
+                        +runoff.coverageAt(rim+rr.dir*(-step))*.16f;
+                    joins[i]=std::max(joins[i],overlap);
+                }
+            }
+        }
+        for(int i=0;i<rays;++i){
+            float j=.50f*joins[i]+.20f*(joins[(i+rays-1)%rays]+joins[(i+1)%rays])
+                   +.05f*(joins[(i+rays-2)%rays]+joins[(i+2)%rays]);
+            ray[i].radius+=std::min(.86f,ray[i].radius*.22f)*j;
+            ray[i].edge+=j*.137f;ray[i].junction=j;
+        }
+        for(int i=0;i<rays;++i){
+            float mean=.5f*(ray[(i+1)%rays].radius+ray[(i+rays-1)%rays].radius);
+            radii[i]=std::min(ray[i].radius*1.14f,.66f*ray[i].radius+.34f*mean);
+        }
+        for(int i=0;i<rays;++i)ray[i].radius=radii[i];
+        for(int i=0;i<rays;++i){
+            const auto& rr=ray[i];
+            float rate=(ray[(i+1)%rays].radius-ray[(i+rays-1)%rays].radius)*float(rays)/(4*Pi);
+            float turn=std::clamp(rate/std::max(.05f,rr.radius),-.92f,.92f);
+            V outward=(rr.dir+(s.u*rr.s+s.v*(-rr.c))*turn).unit();
             for(int j=0;j<rings;++j){
-                float rad=j<10?(j+1)*.09f:(j==10?.965f:1.f);
-                float r=rad*radius,x=c*r,y=sn*r;
-                float depth=height(x,y,pitch);
-                float h=depth*(1.f-.92f*std::max(0.f,(rad-.9f)*10));
+                constexpr float radiusAt[]={.17f,.34f,.51f,.66f,.757f,.825f,.883f,.925f,.964f,1.f};
+                float rad=radiusAt[j],r=rad*rr.radius;
                 auto index=1+i*rings+j,other=1+((i+1)%rays)*rings+j;
-                put(vertices[index],x,y,rad,h,depth,slope*r,dir);
+                put(index,rr.c*r,rr.s*r,sat((1.f-rad)/rr.edge),rr.slope*r,outward,std::max(.094f,rr.edge*rr.radius),rr.junction);
+                if(rad>(s.n.z>.98f?.69f:.76f))saturation[index]=0;
                 auto tri=[&](int a,int b,int c){indices.push_back(a);indices.push_back(b);indices.push_back(c);};
                 if(!j)tri(0,index,other);
                 else {tri(index-1,index,other);tri(index-1,other,other-1);}
             }
         }
-        upload(t,s.n,s.wet,0x4748505200000000ULL|(uint64_t(s.id)<<2));stats.builds++;
+        upload(t,s.n,s.wet,0x4748505200000000ULL|(uint64_t(s.id)<<2),s.bt==0);stats.builds++;
     }
-    void upload(Tile& t,V normal,float wet,uint64_t key){
+    void upload(Tile& t,V normal,float wet,uint64_t key,bool absorbent=false){
         remixapi_MeshInfoSurfaceTriangles surface{};
         surface.vertices_values=vertices.data();surface.vertices_count=vertices.size();
         surface.indices_values=indices.data();surface.indices_count=indices.size();
         surface.material=(wetWall&&(key>>32)==0x47485741ULL)?wetWall:film;
         remixapi_MeshInfoSurfaceTriangles surfaces[2]={surface,surface};
-        bool useLayer=liquid&&wet>.035f;
+        bool useLayer=!absorbent&&liquid&&wet>.30f&&(key>>32)==0x47485052ULL;
         if(useLayer){
             glaze=vertices;
             coatIndices.clear();coatIndices.reserve(indices.size());
             for(size_t k=0;k<glaze.size();++k){
                 auto& v=glaze[k];
-                float rise=(key>>32)==0x47485741ULL?.012f+.006f*saturation[k]:.018f+.013f*saturation[k];
+                float rise=.0055f+.001f*saturation[k];
+                float center=sat((v.texcoord[0]-.13f)*3.2f)*saturation[k];
+                float bend=.305f-.218f*center;
+                V layer=(V{v.normal[0],v.normal[1],v.normal[2]}*bend+normal*(1.f-bend)).unit();
+                v.normal[0]=layer.x;v.normal[1]=layer.y;v.normal[2]=layer.z;
                 v.position[0]+=normal.x*rise; v.position[1]+=normal.y*rise; v.position[2]+=normal.z*rise;
             }
             for(size_t k=0;k<indices.size();k+=3){
                 auto a=indices[k],b=indices[k+1],c=indices[k+2];
-                if(saturation[a]+saturation[b]+saturation[c]<.18f)continue;
+                if(std::min({saturation[a],saturation[b],saturation[c]})<.30f)continue;
                 coatIndices.push_back(a);coatIndices.push_back(b);coatIndices.push_back(c);
             }
             useLayer=!coatIndices.empty();
             surfaces[1].indices_values=coatIndices.data();surfaces[1].indices_count=coatIndices.size();
-            surfaces[1].material=(wetGlaze&&(key>>32)==0x47485741ULL)?wetGlaze:liquid;surfaces[1].vertices_values=glaze.data();
+            surfaces[1].material=liquid;surfaces[1].vertices_values=glaze.data();
         }
         remixapi_MeshInfo info{};
         info.sType=REMIXAPI_STRUCT_TYPE_MESH_INFO;
@@ -660,7 +871,7 @@ struct Renderer {
             peak=std::max(c.x,peak);mass+=c.x+std::max(0.f,c.y);
             mom+=std::abs(c.z)+std::abs(c.w);
         }
-        stats.peak=peak;stats.mass=mass*19.05f*19.05f*t.scale*t.scale;stats.flow=mom;
+        t.peak=peak;t.mass=mass*19.05f*19.05f*t.scale*t.scale;t.flow=mom;
         if(mass>.0001f)build(t,s);
         t.settled=t.mesh&&(s.wet<=0.f||peak<1e-5f)&&t.vol>=s.vol-.05f;
         return true;
@@ -724,7 +935,7 @@ struct Renderer {
         remixapi_InstanceInfo instance{};
         instance.sType=REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;instance.mesh=t.mesh;
         instance.transform.matrix[0][0]=instance.transform.matrix[1][1]=instance.transform.matrix[2][2]=1;
-        instance.doubleSided=1;
+        instance.doubleSided=1; instance.categoryFlags=REMIXAPI_INSTANCE_CATEGORY_BIT_IGNORE_OPACITY_MICROMAP;
         check(api.DrawInstance(&instance),"Remix DrawInstance");stats.draws++;
         return true;
     }
@@ -838,7 +1049,7 @@ LUA_FUNCTION(WallStamp){
         s.mask=int(num(LUA,17));s.bt=int(num(LUA,18));s.h=std::clamp(num(LUA,19),.01f,2.f);
         s.oxygen=sat(num(LUA,20));s.now=num(LUA,21);s.dry=std::clamp(num(LUA,22),.25f,90000.f);
         s.pin=std::clamp(num(LUA,23),.012f,.28f);s.speed=std::clamp(num(LUA,24),0.f,24.f);
-        if(s.mask<0||s.mask>=52||s.bt<0||s.bt>7||std::abs(s.n.z)>.66f||
+        if(s.mask<0||s.mask>=52||s.bt<0||s.bt>7||(std::abs(s.n.z)>.66f&&!(s.mask==7&&s.n.z>.70f&&s.n.z<=.966f))||
            std::abs(dot(s.n,s.n)-1)>.001f||std::abs(dot(s.u,s.u)-1)>.001f||std::abs(dot(s.n,s.u))>.001f||
            s.hu<.004f||s.hv<.004f||s.hu>42||s.hv>42||dot(s.pos,s.pos)>1e10f)throw 2;
         if(LUA->Top()>=25&&LUA->GetType(25)==Type::Table)s.projection=engine->projection(LUA,25,1);
@@ -894,11 +1105,11 @@ LUA_FUNCTION(MistClear){
 }
 LUA_FUNCTION(Report){
     if(!engine){LUA->PushString(reason);return 1;}
-    auto& x=engine->stats;char buffer[896];
+    auto x=engine->snapshot();char buffer[896];
     snprintf(buffer,sizeof buffer,"%s | tiles %d, frames %d, steps %d, deposits %d, reads %d, busy %d, builds %d, draws %d, invalid %d, peak %.4f, volume %.1f, flow %.4f",engine->status,x.live,x.frames,x.dispatch,x.adds,x.reads,x.busy,x.builds,x.draws,x.failed,x.peak,x.mass,x.flow);
     auto& w=engine->ws;size_t len=strlen(buffer);
     snprintf(buffer+len,sizeof(buffer)-len," | walls marks %u steps %u reads %u builds %u draws %u limit %u edges %u reused %u dry %u errors %u",w.accepted,w.ticks,w.reads,w.builds,w.draws,w.limited,w.edges,w.reused,w.dried,w.errors);
-    bool wetWallOK=engine->wetWall&&engine->wetGlaze;auto& p=engine->maps;p.ready();len=strlen(buffer);
+    bool wetWallOK=engine->wetWall!=nullptr;auto& p=engine->maps;p.ready();len=strlen(buffer);
     snprintf(buffer+len,sizeof(buffer)-len," | wetWall %d | PBR indexed %zu maps %d samples %u stamps %u grids %u bed %u rough %u range %.3f-%.3f",int(wetWallOK),p.index.size(),p.count,p.hits,p.wall,p.floor,p.bedCells,p.roughCells,p.roughCells?p.minR:0,p.maxR);
     auto& a=engine->air;len=strlen(buffer);
     snprintf(buffer+len,sizeof(buffer)-len," | mist bursts %u droplets %u alive %zu max %u draws %u veil %d capped %u planes %u clipped %u mesh %d errors %u",a.accepted,a.spawned,a.grains.size(),a.high,a.draws,int(a.mist!=nullptr),a.capped,a.planes,a.clipped,int(a.mesh!=nullptr),a.errors);
@@ -914,6 +1125,8 @@ GMOD_MODULE_OPEN(){
     LUA->PushCFunction(PBRChannel);LUA->SetField(-2,"PBRChannel");
     LUA->PushCFunction(Submit);LUA->SetField(-2,"Submit");
     LUA->PushCFunction(Reset);LUA->SetField(-2,"Clear");
+    LUA->PushBool(true);LUA->SetField(-2,"SlopeRuns");
+    LUA->PushBool(true);LUA->SetField(-2,"FlatFilm");
     LUA->PushCFunction(WallStamp);LUA->SetField(-2,"WallStamp");
     LUA->PushCFunction(WallDraw);LUA->SetField(-2,"WallDraw");
     LUA->PushCFunction(WallClear);LUA->SetField(-2,"WallClear");

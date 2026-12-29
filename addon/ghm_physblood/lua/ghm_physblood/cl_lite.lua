@@ -303,6 +303,10 @@ local function WallBreakup(s,pos,n,vel,radius,h,wetMul,tr,elongation)
     end
     piece(13,.3*stretch,.1,lean+rand()*.52,2.25*stretch,1.93,.36)
     if radius>1.15 then piece(13,-.31,-.08,lean+2.5+rand()*.95,1.7,1.57,.32) end
+    if ghmpb_remix and ghmpb_remix.FlatFilm and RX.FlatRuns() then
+        local core=min(2.1,radius*.972/(r*BODY[6]))
+        piece(6,0,0,0,core,core,.8)
+    end
     if #parts>0 then
         s.fragments=parts
         s.bound=reach*1.45
@@ -332,7 +336,9 @@ local function NewStain(pos, n, Uax, hu, hv, cell, flip, alpha, h, vol, btype, o
 		h = hEff, vol = vol or 0, btype = btype or 0, oxy = oxy or 0.75, t = now }
 	s.wetUntil = now + DryTime() * (wetMul or 1) * math.Clamp(0.35 + hEff * 0.8, 0.35, 1.6)
 	if L.remix then
-        if nz>=-.35 and nz<.63 and (cell<=8 or cell>=13) then
+        if cell==L.CELL.run and nz>.70 and nz<=.966 then
+            s.wallStamp=RX.WallStain(s,h,wetMul,pos,n,Uax,worldHit)
+        elseif nz>=-.35 and nz<.63 and (cell<=8 or cell>=13) then
             if not motion or not WallBreakup(s,pos,n,motion,radius,h,wetMul,worldHit,elongation) then
                 s.wallStamp=RX.WallStain(s,h,wetMul,pos,n,Uax,worldHit)
             end
@@ -413,17 +419,28 @@ local function EmitQuad(s, r, g, b, a, withNormal, dry)
 		mAdv()
 	end
 end
+local function nativeMark(s)
+    return L.remix and (s.wallStamp or 0)>0 and ghmpb_remix and ghmpb_remix.FlatFilm
+end
 local function Emit(s,r,g,b,a,withNormal,dry)
-    if not s.fragments then return EmitQuad(s,r,g,b,a,withNormal,dry) end
-    for i=1,#s.fragments do EmitQuad(s.fragments[i],r,g,b,a,withNormal,dry) end
+    local f=s.fragments
+    if not f then
+        if not nativeMark(s) then EmitQuad(s,r,g,b,a,withNormal,dry) end
+        return
+    end
+    for i=1,#f do
+        if not nativeMark(f[i]) then EmitQuad(f[i],r,g,b,a,withNormal,dry) end
+    end
 end
 local function quadCount(list)
-    local n=#list
-    if L.remix then
-        for i=1,#list do
-            local f=list[i].fragments
-            if f then n=n+#f-1 end
-        end
+    if not L.remix then return #list end
+    local n=0
+    for i=1,#list do
+        local s=list[i]
+        local f=s.fragments
+        if f then
+            for j=1,#f do if not nativeMark(f[j]) then n=n+1 end end
+        elseif not nativeMark(s) then n=n+1 end
     end
     return n
 end
@@ -431,8 +448,10 @@ L.Emit = Emit
 local function BuildMesh(mat, list, shinePass, dry)
 	local cnt = #list
 	if cnt == 0 then return nil end
+	local count=quadCount(list)
+	if count==0 then return end
 	local m = Mesh(mat)
-	mesh.Begin(m, MATERIAL_QUADS, quadCount(list))
+	mesh.Begin(m, MATERIAL_QUADS, count)
 	local ok, err = pcall(function()
 		for i = 1, cnt do
 			local s = list[i]
@@ -461,13 +480,17 @@ local function Bounds(list)
 	return (mn + mx) * 0.5, (mx - mn):Length() * 0.5
 end
 
+local freshDrops={}
 local function DestroyBatch(bt)
     local newest=0
     for _,s in ipairs(bt.list) do newest=math.max(newest,s.wallStamp or 0) end
     if newest>0 then RX.ForgetWalls(newest) end
 	if bt.mod then bt.mod:Destroy() bt.mod = nil end
 	if bt.shine then bt.shine:Destroy() bt.shine = nil end
-	for _, s in ipairs(bt.list) do HashRemove(s) end
+	for _, s in ipairs(bt.list) do
+        if s.rxSlot and freshDrops[s.rxSlot]==s then freshDrops[s.rxSlot]=nil end
+        HashRemove(s)
+    end
 end
 
 local function Bake()
@@ -865,6 +888,50 @@ local function Crowded(px, py, pz, vol)
 	return c > 6 and vol < 40
 end
 
+-- Only the next overlapping deposit enters the solver. The original film
+-- already exists as a stain and must not be added to the pool a second time.
+local function dropSlot(x,y)
+    return (x*197+y*61)%512+1
+end
+local seedCount,seedRetry=0,0
+local function seedRoom()
+    local count=#L.pools
+    if count<12 then return true end
+    local now=CurTime()
+    if seedCount==count and now<seedRetry then return false end
+    local live,expires=0,math.huge
+    for i=1,count do
+        local p=L.pools[i]
+        if p.wetUntil>now then
+            live=live+1
+            expires=min(expires,p.wetUntil)
+            if live>=12 then
+                seedCount,seedRetry=count,expires
+                return false
+            end
+        end
+    end
+    return true
+end
+local function overlapsFilm(px,py,pz,nx,ny,nz,r,bt,surface)
+    local now=CurTime()
+    for x=floor((px-1.6)*.25),floor((px+1.6)*.25) do
+        for y=floor((py-1.6)*.25),floor((py+1.6)*.25) do
+            local slot=dropSlot(x,y)
+            local s=freshDrops[slot]
+            if s and s.btype==bt and s.rxSurface==surface and now>=s.t and now-s.t<=1.35 and now<s.wetUntil
+                and nx*s.nx+ny*s.ny+nz*s.nz>.985 then
+                local x0,y0,z0=px-s.x,py-s.y,pz-s.z
+                local reach=min(1.6,r+s.rxRadius)
+                if x0*x0+y0*y0+z0*z0<=reach*reach and abs(nx*x0+ny*y0+nz*z0)<.1 then
+                    freshDrops[slot]=nil
+                    return true
+                end
+            end
+        end
+    end
+end
+
 local pcPos = Vector()
 function L.WorldImpact(pos, normal, vel, radiusU, volume, kind, spin, stretch, residue, tr, oxy, btype, extra)
 	if not G.cv.enable:GetBool() or not G.cv.pools:GetBool() then return false end
@@ -938,19 +1005,31 @@ function L.WorldImpact(pos, normal, vel, radiusU, volume, kind, spin, stretch, r
 		return true
 	end
 	if kind == 0 or kind == 2 then
+        local deposit = L.remix and floorish and tr and tr.HitWorld and volume>=2 and (sf.fabric or 0)<.5
+            and not (extra and extra.flags==1) and vel:Dot(n)<-8 and RX.PoolDrops()
 		if floorish then
-			local p = PoolAt(pos, n, 0)
+			local p = PoolAt(pos, n, deposit and min(radiusU,.5) or 0)
 			if p then PoolAdd(p, volume, btype, oxy,pos) Ripple(p, pos, radiusU * 2.2) return true end
 		end
+        if deposit then
+            L.stats.wetDrops=(L.stats.wetDrops or 0)+1
+            if volume>=4 and seedRoom() and overlapsFilm(px,py,pz,nx,ny,nz,radiusU,btype,kindName) then
+                local pool=NewPool(pos,n,volume,btype,oxy,radiusU,kindName,tr)
+                pool.rxSeeded=true
+                L.stats.dropPools=(L.stats.dropPools or 0)+1
+                return true
+            end
+        end
 		if Crowded(px, py, pz, volume) then L.stats.skipped = L.stats.skipped + 1 return true end
 		local sinA = sp > 1e-3 and abs(vel:Dot(n)) / sp or 1
 		local rs = radiusU
 		local h = math.Clamp(volume / (math.pi * (rs / MM) ^ 2), 0.02, 2)
 		local e = math.min(math.Clamp(1 / math.max(sinA, 0.15), 1, 6) * math.Clamp(stretch or 1, 1, 4), 8, G.cv.streak and G.cv.streak:GetFloat() or 8)
+        local stain
 		if e > 1.5 then
 			local t = Tangent(n, vel)
 			local c = L.CELL.oblique[math.random(1, 2)]
-			NewStain(pos, n, t, rs * e / OBLIQUE_LEN, rs / BODY[c], c, math.random() < 0.5, 0.95, h, volume, btype, oxy, wetMul, nil, tr, motion,rs,e)
+			stain=NewStain(pos, n, t, rs * e / OBLIQUE_LEN, rs / BODY[c], c, math.random() < 0.5, 0.95, h, volume, btype, oxy, wetMul, nil, tr, motion,rs,e)
 		else
 			-- (1.26.7) any of the droplet shapes, each a little squashed one way or the other (players: "only two or three
 			-- textures for the spatter")
@@ -959,8 +1038,13 @@ function L.WorldImpact(pos, normal, vel, radiusU, volume, kind, spin, stretch, r
 			elseif sp < 420 then c = ({ 0, 1, 2, 3, L.CELL.small })[math.random(1, 5)]
 			else c = ({ 0, 1, 2, 2 })[math.random(1, 4)] end
 			local sq = 0.88 + math.random() * 0.24
-			NewStain(pos, n, Tangent(n), rs / BODY[c] * sq, rs / BODY[c] / sq, c, math.random() < 0.5, 0.95, h, volume, btype, oxy, wetMul, nil, tr, motion,rs,e)
+			stain=NewStain(pos, n, Tangent(n), rs / BODY[c] * sq, rs / BODY[c] / sq, c, math.random() < 0.5, 0.95, h, volume, btype, oxy, wetMul, nil, tr, motion,rs,e)
 		end
+        if deposit then
+            local slot=dropSlot(floor(px*.25),floor(py*.25))
+            stain.rxSlot,stain.rxRadius,stain.rxSurface=slot,radiusU,kindName
+            freshDrops[slot]=stain
+        end
 		return true
 	end
 	if kind == 3 or kind == 7 then
@@ -1112,6 +1196,7 @@ local function DecalOK()
 end
 L.DecalOK = DecalOK
 local function Decal(ent, shape, bt, pos, n, size, bone)
+	if G.Entities.YieldToFlesh(ent) then return false end
     if L.remix and RX.Project(ent,SHAPE[shape],bt,pos,n,math.Clamp(size,.3,12),bone) then
         L.stats.bodyDecals=L.stats.bodyDecals+1
         return true
@@ -1127,6 +1212,7 @@ local function Decal(ent, shape, bt, pos, n, size, bone)
 end
 
 function L.Body(ent, create)
+	if G.Entities.YieldToFlesh(ent) then return nil end
 	local b = L.bodies[ent]
 	if b or not create then return b end
 	local bt = G.BloodTypeOf(ent)
@@ -1151,7 +1237,7 @@ end
 -- decals in one frame for every body that died (a fight's deaths: long frames with Lite)
 L.reshootQ = L.reshootQ or {}
 function L.Reshoot(ent, b)
-	if not IsValid(ent) or not b then return end
+	if not IsValid(ent) or not b or G.Entities.YieldToFlesh(ent) then return end
 	b.rxMarks=nil
     if ent.RemoveAllDecals then ent:RemoveAllDecals() end
 	local q = L.reshootQ
@@ -1178,8 +1264,9 @@ L.ReshootStep = ReshootStep
 function L.Transfer(from, to)
 	local b = L.bodies[from]
 	if not b or not IsValid(to) then return end
-	L.bodies[to] = b
 	L.bodies[from] = nil
+	if G.Entities.YieldToFlesh(to) then return end
+	L.bodies[to] = b
 	timer.Simple(0.06, function() if IsValid(to) then if to.SetupBones then to:SetupBones() end L.Reshoot(to, b) end end)
 end
 
@@ -1250,6 +1337,7 @@ function L.BodyImpact(ent, pos, normal, vel, radiusU, volume, kind, spin, stretc
 	kind = kind or 0
 	if kind == 4 then return true end
 	local b = L.Body(ent, true)
+	if not b then return false end
 	b.touched = CurTime()
 	local bt = (extra and extra.btype) or (b.typeSet and b.btype) or b.btype or 0
 	if type(bt) ~= "number" then bt = 0 end
@@ -1281,7 +1369,7 @@ function L.BodyImpact(ent, pos, normal, vel, radiusU, volume, kind, spin, stretc
 end
 
 function L.ClearBodies()
-	for ent in pairs(L.bodies) do if IsValid(ent) and ent.RemoveAllDecals then ent:RemoveAllDecals() end end
+	for ent in pairs(L.bodies) do if IsValid(ent) and ent.RemoveAllDecals and not G.Entities.YieldToFlesh(ent) then ent:RemoveAllDecals() end end
 	L.bodies = setmetatable({}, { __mode = "k" })
 end
 
@@ -1299,10 +1387,9 @@ function L.DrawDrops(n, BX, BY, BZ, BVX, BVY, BVZ, BR, BS, BT, BO, trailK)
 	local rx, ry, rz = right.x, right.y, right.z
 	local cols = {}
 	render.SetMaterial(drop)
-	mesh.Begin(MATERIAL_QUADS, n)
-	local ok, err = pcall(function()
+	local ok, err = G.GPU.DrawDropBatches(n, function(first, last)
 		local mPos, mTC, mCol, mAdv = mesh.Position, mesh.TexCoord, mesh.Color, mesh.AdvanceVertex
-		for k = 1, n do
+		for k = first, last do
 			local x, y, z = BX[k], BY[k], BZ[k]
 			local vx, vy, vz = BVX[k], BVY[k], BVZ[k]
 			local ru = math.max(BR[k] * MM, 0.035)
@@ -1343,14 +1430,15 @@ function L.DrawDrops(n, BX, BY, BZ, BVX, BVY, BVZ, BR, BS, BT, BO, trailK)
 			vpos:SetUnpacked(bx - sx, by - sy, bz - sz) mPos(vpos) mTC(0,u0,v1) mCol(r, g, b, a) mAdv()
 		end
 	end)
-	mesh.End()
 	if not ok then error(err, 0) end
 end
 
 local function Quads(list, pass, now)
 	local n = #list
 	if n == 0 then return end
-	mesh.Begin(MATERIAL_QUADS, quadCount(list))
+	local count=quadCount(list)
+	if count==0 then return end
+	mesh.Begin(MATERIAL_QUADS, count)
 	local ok, err = pcall(function()
 		for i = 1, n do
 			local s = list[i]
@@ -1435,7 +1523,7 @@ local function BuildPool(p, now)
 	end
 	p.wDone = wsum
     if L.remix then
-        local new=RX.PoolMesh(p,mod,cols)
+        local new=RX.PoolMesh(p,mod,cols,h)
         DestroyPoolMesh(p)
         p.mesh=new
         p.dirty=false
@@ -1506,13 +1594,21 @@ local function BuildPools(now)
 	end
 	for _, p in ipairs(L.pools) do
 		if left <= 0 then return end
-		if not p.mesh or (not p.rxNative and p.dirty and now - (p.builtT or 0) > Interval(p, 0.1)) then BuildPool(p, now) left = left - 1 end
+        local elapsed=now-(p.builtT or 0)
+        if not p.mesh or (not p.rxNative and p.dirty and elapsed>.1 and elapsed>Interval(p,.1)) then
+            BuildPool(p,now)
+            left=left-1
+        end
 	end
 	local D = DryTime()
 	for _, p in ipairs(L.pools) do
 		if left <= 0 then return end
 		local drying = now > p.wetUntil - D * 0.7 and (p.wDone or 1) > 0.001
-		if not p.rxNative and drying and now - (p.builtT or 0) > math.min(Interval(p, 1.5), 6) then BuildPool(p, now) left = left - 1 end
+        local elapsed=now-(p.builtT or 0)
+        if not p.rxNative and drying and elapsed>1.5 and elapsed>min(Interval(p,1.5),6) then
+            BuildPool(p,now)
+            left=left-1
+        end
 	end
 end
 
@@ -1567,9 +1663,12 @@ function L.DrawWorld()
 	for _, p in ipairs(L.pools) do
 		if p.mesh and InView(p.pos, p.rMax + 3, eye, 6000) then
             local prior=p.rxNative
-            p.rxNative=L.remix and RX.NativePool(p,now)
+            -- A fully dry drop keeps its outline, UVs and contact record. Only
+            -- the solver slot is released. Fresh volume reactivates the tile.
+            local drySeed=L.remix and p.rxSeeded and now>=p.wetUntil
+            p.rxNative=L.remix and not drySeed and RX.NativePool(p,now)
             if not p.rxNative then
-                if prior then BuildPool(p,now) end
+                if prior or (drySeed and (p.wDone or 0)>.001) then BuildPool(p,now) end
                 if p.mesh then p.mesh:Draw() end
             end
         end
@@ -1588,6 +1687,11 @@ function L.DrawWorld()
 end
 
 function L.Update(dt)
+	if GHMFL and G.cv.fleshYield:GetBool() then
+		for ent in pairs(L.bodies) do
+			if G.Entities.YieldToFlesh(ent) then L.bodies[ent] = nil end
+		end
+	end
 	local now = CurTime()
 	ReshootStep()
 	local o = L.open
@@ -1599,6 +1703,8 @@ end
 
 function L.Clear()
     RX.ClearGPU()
+    freshDrops={}
+    seedCount,seedRetry=0,0
 	for _, bt in ipairs(L.batches) do DestroyBatch(bt) end
 	L.batches = {}
 	L.open = { list = {}, t0 = 0 }
@@ -1682,7 +1788,7 @@ Wrap(G.Dust, "Any", False)
 
 local function RefreshMode()
 	if (G.cv.rendermode and G.cv.rendermode:GetInt() or 0) == 1 and not L.ShadersPresent() then
-		MsgC(Color(255, 180, 80), "[GHM PhysBlood] ", color_white, "Custom shader files are not installed in garrysmod/shaders/fxc/ â€” staying in built-in Non-Shader (Lite) mode.\n")
+		MsgC(Color(255, 180, 80), "[GHM PhysBlood] ", color_white, "Custom shader files are not installed in garrysmod/shaders/fxc/ — staying in built-in Non-Shader (Lite) mode.\n")
 	end
 	L.forcedFallback = nil
 	local on = L.Decide()

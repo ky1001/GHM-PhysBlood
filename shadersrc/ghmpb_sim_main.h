@@ -227,7 +227,7 @@ float edgeArma(float hi, float hj, float4 fi, float4 fjx, float2 vi, float2 vj, 
 	float slope = dH * 1e-3 / (dist * dxm) + 0.45 * mom;
 	// (the contact line's curvature: 0.8 in a notch .. 1.8 at a tip; on a slope it eases off as in the Arma solver, so fingers
 	// can run down it)
-	float capf = clamp(3.0 / max(fwd ? nJ : nI, 0.5), 0.8, 1.8);
+	float capf = clamp(3.15 / max(fwd ? nJ : nI, 0.5), 0.77, 1.8);
 	float slp = saturate((length(C13.yz) / max(-C13.w, 1.0) - 0.02) / 0.08);
 	capf = 1.0 + (capf - 1.0) * (1.0 - 0.7 * slp);
 	float pinR = max(fwd ? pinJ : pinI, 1e-4);
@@ -235,30 +235,30 @@ float edgeArma(float hi, float hj, float4 fi, float4 fjx, float2 vi, float2 vj, 
 	//   * concave seams, tile grout, brick joints & corners (kR > 0) wick blood cleanly ahead of flat slabs
 	//   * convex slab lips & steps (drop > 0.35 mm) hold a sharp contact line until head builds to spill over
 	float kR = fwd ? kJ : kI;
-	float bedDrop = fwd ? ((fi.x - fjx.x) * 10.0) : ((fjx.x - fi.x) * 10.0);
+	float bed = 10.*(fi.x-fjx.x); float bedDrop = fwd ? bed : -bed;
 	float need = C1.y * sqrt(pinR) * capf * (1.0 + 0.85 * saturate((bedDrop - 0.35) / 2.8)) * lerp(1.0, 0.34, saturate(kR));
-	float fall = fwd ? gi - gj : gj - gi;
+	float fall = bedDrop;
 	// the front feels the plane's fall over one of the Arma solver's 1.7 cm cells, not over one texel (1.5 - 6 mm): on finer
 	// texels a slope gave the front a fraction of the help it gets in Arma, and pools crept down slopes as one fat front
-	fall += (fwd ? tilt : -tilt) * (max(0.01667 / dxm, 1.0) - 1.0);
+	fall += (fwd ? tilt : -tilt) * max(0.01667 / dxm, 1.0);
 	float head = hu + (fall > 0.0 ? fall * min(1.0, hu / (0.6 * need)) : fall) + mom * 1.4;
 	float cfd = fwd ? cfI : cfJ;
 	float pinAvg = 0.5 * (pinI + pinJ);
 	float tauY = (0.014 + 0.016 * saturate(pinAvg - 0.35)) * lerp(1.0, 0.55, saturate(kR)) + 3.0 * cfd * cfd;
 	bool ok = hu > hold && slope > 1e-5 && !(hdn < 0.5 * hold && head < need) && (10398.6 * hu * 1e-3 * slope > tauY);
 	float hm = hu * 1e-3;
-	float q = 10398.6 * hm * hm * hm / (0.0135 * max(.3,C3.z) * (1.0 + 45.0 * cfd * cfd * cfd)) * slope;
+	float q = (10398.6 * 1e-9 / .0135) * hu * hu * hu / (max(.3,C3.z) * (1.0 + 45.0 * cfd * cfd * cfd)) * slope;
 	float move = (diag ? 0.35355 : 1.0) * q * C0.z / dxm * 1000.0;
-	float dHCap = dH + 0.45 * mom * dist * dxm * 1000.0;
+	float dHCap = slope * (dist * dxm * 1000.0);
 	move = min(min(move, (diag ? 0.0375 : 0.15) * dHCap), max(hu - hold, 0.0) * (diag ? 0.04 : 0.16));
-	move = ok ? move * rsqrt(max(1.0,C3.z)) : 0.0;
+	move = ok ? move : 0.0;
 	// Never source from void or clotted cells. Flux in each direction
 	// stays inside the existing eight-neighbour 4*.16+4*.04 budget.
 	float available=max(0,hu-hold);
 	// Keep the same residual film on the slab and in a channel.
 	float flow=min(available,dH*1.65)*(diag ? .04 : .16);
 	float fill=path*saturate(1.0-2.0*cfd)*saturate(C0.z*65.0);
-	move=max(move,flow*fill*rsqrt(max(1.0,C3.z)));
+	move=max(move,flow*fill)*rsqrt(max(1.0,C3.z));
 	return fwd ? move : -move;
 }
 #endif

@@ -182,7 +182,7 @@ local function DecalsOff()
 	return G.cv.nodecals:GetBool() and Enabled() and G.cv_sv_suppress:GetBool()
 end
 function R.WatchDecals(ent, secs)
-	if not IsValid(ent) or not ent.RemoveAllDecals then return end
+	if not IsValid(ent) or not ent.RemoveAllDecals or G.Entities.YieldToFlesh(ent) then return end
 	local t = RealTime() + (secs or 0.75)
 	if (decalWatch[ent] or 0) < t then decalWatch[ent] = t end
 end
@@ -198,13 +198,13 @@ hook.Add("PreRender", "ghmpb_decals", function()
 	if not DecalsOff() then decalWatch = {} decalSweep = RealTime() + 1 return end
 	local now = RealTime()
 	for ent, t in pairs(decalWatch) do
-		if not IsValid(ent) or now > t then decalWatch[ent] = nil
+		if not IsValid(ent) or now > t or G.Entities.YieldToFlesh(ent) then decalWatch[ent] = nil
 		else ent:RemoveAllDecals() R.decalsRemoved = R.decalsRemoved + 1 end
 	end
 	if now >= decalSweep then
 		decalSweep = now + 1
-		for ent in pairs(G.Entities.domains) do if IsValid(ent) and ent.RemoveAllDecals then ent:RemoveAllDecals() end end
-		for ent in pairs(G.Wounds.bodies) do if IsValid(ent) and ent.RemoveAllDecals then ent:RemoveAllDecals() end end
+		for ent in pairs(G.Entities.domains) do if IsValid(ent) and ent.RemoveAllDecals and not G.Entities.YieldToFlesh(ent) then ent:RemoveAllDecals() end end
+		for ent in pairs(G.Wounds.bodies) do if IsValid(ent) and ent.RemoveAllDecals and not G.Entities.YieldToFlesh(ent) then ent:RemoveAllDecals() end end
 	end
 	G.Prof.Lap("decals", t0)
 end)
@@ -643,6 +643,7 @@ local function RunPart(fn)
 	local rt0 = render.GetRenderTarget()
 	local okp, errp = pcall(fn)
 	if not okp then
+        if G.Surfaces.EndAux then pcall(G.Surfaces.EndAux) end
 		simErrs = simErrs or {}
 		simErrs[#simErrs + 1] = tostring(errp)
 		for _ = 1, 8 do
@@ -687,7 +688,7 @@ end
 local startup
 hook.Add("InitPostEntity", "ghmpb_prepare_film", function()
 	if Enabled() and not (G.Lite and G.Lite.on) then
-		startup = { RunMatTable, PrepareReadback, PrepareEntities, G.Entities.PreparePin, PrepareSurfaces, FilmPass(1), FilmPass(2), FilmPass(3), FilmPass(4), FilmPass(5), PrepareDrops }
+		startup = { RunMatTable, PrepareReadback, PrepareEntities, G.Entities.PreparePin, PrepareSurfaces, FilmPass(1), FilmPass(2), FilmPass(3), FilmPass(4), FilmPass(5), PrepareDrops, FilmPass(6), FilmPass(7), FilmPass(8), FilmPass(9), FilmPass(10), FilmPass(11), FilmPass(12), FilmPass(13) }
 		if not GPU.isDX11 then
 			for i=0,79,8 do
 				startup[#startup+1]=function() GPU.PrepareTiles(i) end
@@ -743,8 +744,8 @@ local function RunPostSim()
 		or (not pending and now >= rbNext and HasReadbackWork())
 	local prepare
 	if startup then
-		if hasBlood or (G.Lite and G.Lite.on) then startup = nil
-		elseif IsValid(LocalPlayer()) and not render.GetRenderTarget() then
+		if G.Lite and G.Lite.on then startup = nil
+        elseif not needMat and (not hasBlood or (not needEnt and not needSurf and FrameTime() < .020)) and IsValid(LocalPlayer()) and not render.GetRenderTarget() then
 			prepare = table.remove(startup, 1)
 			if #startup == 0 then startup = nil end
 		end
@@ -1010,23 +1011,26 @@ end)
 
 local nextHouse = 0
 local warmNext = 0
+local function ReserveWork()
+    if G.Lite and G.Lite.on then return false end
+    if not GPU.rtMatTable then GPU.MatTable() return true end
+    if G.Surfaces.WarmSlot(4) or G.Entities.WarmSlot(2,4) then return true end
+    if G.Probes and G.Probes.PrewarmStep and G.Probes.PrewarmStep() then return true end
+    local caps=G.Budget.Caps()
+    local count=math.min(caps.patches,math.Clamp(math.floor(.16*caps.budgetMB/G.Budget.Costs().patches),12,32))
+    if G.Surfaces.WarmSlot(count) then return true end
+    if G.cv.aftermath:GetBool() and G.Surfaces.WarmAfter then return G.Surfaces.WarmAfter(math.min(12,caps.aft)) end
+    return false
+end
 hook.Add("Think", "ghmpb_house", function()
 	local now = CurTime()
 	if R.warm ~= false and Enabled() and IsValid(LocalPlayer()) and now > 1.5 and now >= (R.warmSlotT or 0) then
 		-- Spread RT slot & cold-RT prewarm gently (one slot at a time, paused during frame dips/combat)
-		if not (GHMFL and GHMFL.Model and GHMFL.Model.job) and FrameTime() <= 0.028 and (not G.Gov or (G.Gov.p or 0) <= 0.35) then
-			R.warmSlotT = now + (G.HasAnyBlood and G.HasAnyBlood() and 0.065 or 0.031)
-			local ok, made = pcall(function()
-				if not (G.Lite and G.Lite.on) then
-					if not GPU.rtMatTable then GPU.MatTable() return true end
-					if G.Entities.WarmSlot(2, 4) or G.Surfaces.WarmSlot(4) then return true end
-					if G.Probes and G.Probes.PrewarmStep and G.Probes.PrewarmStep() then return true end
-				end
-				if G.Lite and G.Lite.on then return false end
-				local budget = G.Budget.Caps().budgetMB
-				local count = math.Clamp(math.floor(.16 * budget / G.Budget.Costs().patches), 12, 28)
-				return G.Entities.WarmSlot(2, 4) or G.Surfaces.WarmSlot(count)
-			end)
+		if G.Budget.WarmAllowed() and FrameTime() <= 0.028 and (not G.Gov or (G.Gov.p or 0)<=.35) then
+            R.warmSlotT = now + (G.HasAnyBlood and G.HasAnyBlood() and .075 or .018)
+            local start=SysTime()
+            local ok,made=pcall(ReserveWork)
+            if ok and made then G.Budget.WarmSpent(start) end
 			if not ok or not made then R.warm = false end
 		end
 	elseif R.warm == false and Enabled() and now >= (R.reserveNext or 0) and not (G.Lite and G.Lite.on) then

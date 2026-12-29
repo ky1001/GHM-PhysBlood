@@ -4,7 +4,7 @@ rem  GHM PhysBlood - shader pack uninstaller
 rem
 rem  A plain batch file: no PowerShell, no downloads, nothing encoded. Open it in Notepad to read it.
 rem  It removes only the files the installer copied:
-rem    garrysmod\shaders\fxc\ghmpbc22_*.vcs
+rem    garrysmod\shaders\fxc\ghmpbc23_*.vcs
 rem  It shows where it found Garry's Mod and asks first.
 
 rem ============================================================================================
@@ -29,7 +29,7 @@ echo  Garry's Mod found at:
 echo    !GMOD!
 echo.
 echo  This removes:
-echo    !GMOD!\garrysmod\shaders\fxc\ghmpbc22_*.vcs
+echo    !GMOD!\garrysmod\shaders\fxc\ghmpbc23_*.vcs
 echo.
 choice /c YN /m " Remove them"
 if errorlevel 2 (
@@ -37,9 +37,9 @@ if errorlevel 2 (
 	goto :done
 )
 
-if exist "!GMOD!\garrysmod\shaders\fxc\ghmpbc22_*.vcs" del /q "!GMOD!\garrysmod\shaders\fxc\ghmpbc22_*.vcs"
+if exist "!GMOD!\garrysmod\shaders\fxc\ghmpbc23_*.vcs" del /q "!GMOD!\garrysmod\shaders\fxc\ghmpbc23_*.vcs"
 
-if exist "!GMOD!\garrysmod\shaders\fxc\ghmpbc22_*.vcs" (
+if exist "!GMOD!\garrysmod\shaders\fxc\ghmpbc23_*.vcs" (
 	echo  [!] Some files are still there. Close Garry's Mod and run this file again.
 ) else (
 	echo  Done. Workshop files are unchanged.

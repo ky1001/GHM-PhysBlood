@@ -189,8 +189,8 @@ float4 main(PS_INPUT i) : COLOR
 	// 3. True outer-silhouette meniscus + raised footprint-rim mask ONLY (never interior leaking mounds!)
 	float minRing1 = min(min(min(hTL, hTM), min(hTR, hML)), min(min(hMR, hBL), min(hBM, hBR)));
 	float minRing2 = min(min(max(stL2.x, 0.0), max(stR2.x, 0.0)), min(max(stU2.x, 0.0), max(stD2.x, 0.0)));
-	float minRingH = min(minRing1, minRing2);
-	float outerMeniscus = smoothstep(0.018, 0.065, hC) * (1.0 - smoothstep(0.004, 0.014, minRingH));
+	float rim1=1.-smoothstep(.004,.014,minRing1); float rim2=1.-smoothstep(.004,.014,minRing2);
+	float outerMeniscus = smoothstep(0.018, 0.065, hC) * max(rim1,.38*rim2);
 	float footRim = saturate(dnC.r * 2.5) * smoothstep(0.04, 0.20, hC);
 	float meniscus = saturate(max(outerMeniscus, footRim));
 
@@ -199,11 +199,15 @@ float4 main(PS_INPUT i) : COLOR
 	// A still pool levels out. Its shallow fringe follows the substrate.
     float full = smoothstep(.055,.48,hC);
     float edge = saturate(max(meniscus,1.0-full));
-    float interiorCalm = lerp(.14,.81,max(edge,dentActive));
+    float interiorCalm = lerp(.105,.76,max(edge,dentActive));
     float relief = clamp(ndepth/1.6,0.0,2.0);
     slopeUV *= relief*interiorCalm;
     float2 flow = vC*texMm;
     float surge = smoothstep(5,88,length(flow))*invClot;
+    float2 drift=flow*rsqrt(1.+dot(flow,flow));
+    float2 lengthwise=drift*dot(slopeUV,drift);
+    slopeUV=lerp(slopeUV,lengthwise*.66+(slopeUV-lengthwise)*1.48,surge*full);
+    slopeUV+=drift*surge*edge*.026*relief;
     [branch] if (hC>.012 && WaveA.w+WaveB.w+WaveC.w>0.0)
     {
         float2 offset = clamp(flow*.019,-3.0,3.0)*invClot;
@@ -214,7 +218,7 @@ float4 main(PS_INPUT i) : COLOR
         // Soft saturation preserves differences at high relief and ripple settings.
         float2 tilt = wave * relief;
         tilt *= rsqrt(1.0+13.0*dot(tilt,tilt));
-        slopeUV += tilt * invClot*invClot*smoothstep(.012,.22,hC)*0.98;
+        slopeUV += tilt * invClot*invClot*smoothstep(.012,.22,hC)*1.11;
     }
     float slLen = length(slopeUV);
 	float maxSl = lerp(0.84, 0.60, roughSub * roughSub);
@@ -271,7 +275,7 @@ float4 main(PS_INPUT i) : COLOR
 
 	// 6. Physically calibrated per-pixel roughness (0.035..0.94)
 	float wet = smoothstep(0.003, 0.03, hC * poolLook);
-	float rLiquid = lerp(0.32, .080+.081*cf+.066*edge+.038*surge, saturate(poolLook));
+	float rLiquid = lerp(0.32, .057+.118*cf+.046*edge+.055*surge+.066*saturate(1.-hC*2.5), saturate(poolLook));
 	float rWet = lerp(max(roughSub, 0.12), rLiquid, smoothstep(0.02, 0.22, hC * poolLook));
 	// Slightly disturbed roughness inside fresh footprints & directional smudges
 	rWet += (saturate(-dnC.r) * 0.08 + saturate(smLen) * 0.085) * (1.0 - 0.5 * cf);
@@ -281,7 +285,8 @@ float4 main(PS_INPUT i) : COLOR
 	float dryC = 1.0 - exp(-sC * 6.0);
 	float rDryTarget = porosity > 0.1 ? max(dryRough, 0.80) : clamp(dryRough, 0.18, 0.30);
 	float rDry = lerp(roughSub, lerp(porosity > 0.1 ? 0.78 : 0.48, rDryTarget, smoothstep(0.08, 0.60, sC)), dryC);
-	float roughOut = lerp(rDry, rWet, wet);
+	float skin = saturate(sC * 6.) * saturate(1. - hC * 4.);
+    float roughOut = lerp(rDry, rWet, wet * (1.-.40*skin));
 	roughOut = lerp(roughOut, 0.78, fabric * saturate(1.0 - hC / 0.4));
 	// Porous outward soaking halo outside liquid core is matte
 	if (porosity > 0.1 && dnC.a > 0.01 && wet < 0.15)

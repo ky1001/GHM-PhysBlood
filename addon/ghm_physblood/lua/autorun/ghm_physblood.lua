@@ -1,5 +1,5 @@
 GHMPB = GHMPB or {}
-GHMPB.Version = "2.1.17"
+GHMPB.Version = "2.1.18"
 
 local base = "ghm_physblood/"
 local shared = { "sh_shaderver.lua", "sh_config.lua", "sh_anatomy.lua", "sh_zcity.lua" }

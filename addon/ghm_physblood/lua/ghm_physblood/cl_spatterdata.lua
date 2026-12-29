@@ -383,9 +383,7 @@ GHMPB.SpatterPatterns = {
 	} },
 }
 
--- (1.26.10h) GHM: "replace the big blob blood texture with something more of forensic aerosol spray droplets" - forensic
--- spatter sets made by tools gen.py (ghmpb_trash\claude_shaderfix_2026-11-09\spatter_sets_2026-11-10, approved by GHM from the
--- previews there): log-normal drop sizes, elongation 1 / sin(impact angle) growing away from the source, tails pointing
+-- Spatter sets with log-normal drop sizes, elongation 1 / sin(impact angle) growing away from the source, tails pointing
 -- away from it. Same schema as GHMPB.SpatterPatterns (the 160 biggest drops of each; the fine mist is the Crisis Response
 -- spray decal F.Spatter lays with it). A gunshot back-spatter, B exit spray, C medium-velocity impact, D angled impact,
 -- E fine mist (far hits), F heavy close hit. Used by cl_forensic.lua F.Forensic in place of the big spiky splats.

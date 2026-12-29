@@ -168,6 +168,16 @@ local function EmitList(W, H, list, from, to)
 		EmitQuad(W, H, q[1], q[2], q[3], q[4], q[5], q[6], q[7])
 	end
 end
+function GPU.DrawDropBatches(count, emit)
+	for first = 1, count, 4096 do
+		local last = math.min(count, first + 4095)
+		mesh.Begin(MATERIAL_QUADS, last - first + 1)
+		local ok, err = pcall(emit, first, last)
+		mesh.End()
+		if not ok then return false, err end
+	end
+	return true
+end
 function GPU.Quads(W, H, list)
 	local n = #list
 	if n == 0 then return end
@@ -561,25 +571,30 @@ end
 
 GPU.aftPool = GPU.aftPool or {}
 GPU.aftCount = GPU.aftCount or 0
-function GPU.TakeAft(res, withDent)
-	GPU.aftPool[res] = GPU.aftPool[res] or {}
-	local a = table.remove(GPU.aftPool[res])
-	if not a then
-		GPU.aftCount = GPU.aftCount + 1
-		if G.Budget then G.Budget.Count("aft", res) end
-		a = { res = res, rt = GPU.RT("aft" .. res .. "_" .. GPU.aftCount, res, res, GPU.FMT_RGBA8) }
-	end
-	render.PushRenderTarget(a.rt) render.Clear(0, 0, 0, 0) render.PopRenderTarget()
-	if withDent then
-		if not a.dentRt then
-			GPU.aftDentCount = (GPU.aftDentCount or 0) + 1
-			a.dentRt = GPU.RT("aftd" .. res .. "_" .. GPU.aftDentCount, res, res, GPU.FMT_RGBA8)
-		end
-		GPU.ClearTo(a.dentRt, 0.5, 0.5, 0.5, 0.0)
-	end
-	a.used = false
-	a.dentUsed = false
-	return a
+local flatDent
+local function SelectDent(a,rt)
+    if a.mat and rt~=a.dentRt then a.mat:SetTexture("$texture2",rt) end
+    a.dentRt=rt
+end
+function GPU.TakeAft(res, withDent, newOnly)
+    GPU.aftPool[res]=GPU.aftPool[res] or {}
+    local a=not newOnly and table.remove(GPU.aftPool[res])
+    if not a then
+        GPU.aftCount=GPU.aftCount+1
+        if G.Budget then G.Budget.Count("aft",res) end
+        a={res=res,rt=GPU.RT("aft"..res.."_"..GPU.aftCount,res,res,GPU.FMT_RGBA8)}
+    end
+    render.PushRenderTarget(a.rt) render.Clear(0,0,0,0) render.PopRenderTarget()
+    if withDent then
+        if not flatDent then
+            flatDent=GPU.RT("after_flat_dent",4,4,GPU.FMT_RGBA8)
+            GPU.ClearTo(flatDent,.5,.5,.5,0)
+        end
+        SelectDent(a,flatDent)
+        G.JointStats.dentless=G.JointStats.dentless+1
+    end
+    a.used,a.dentUsed=false,false
+    return a
 end
 
 function GPU.FreeAft(a)
@@ -612,6 +627,15 @@ end
 
 function GPU.BakeDentInto(a, dentRt)
 	if not a or not a.dentRt or not dentRt then return end
+    if a.dentRt==flatDent then
+        if not a.ownedDent then
+            GPU.aftDentCount=(GPU.aftDentCount or 0)+1
+            a.ownedDent=GPU.RT("aftd"..a.res.."_"..GPU.aftDentCount,a.res,a.res,GPU.FMT_RGBA8)
+        end
+        SelectDent(a,a.ownedDent)
+        GPU.ClearTo(a.dentRt,.5,.5,.5,0)
+        G.JointStats.dentless=G.JointStats.dentless-1
+    end
 	local res = a.res
 	if not GPU.matBakeDent then
 		GPU.matBakeDent = GPU.Mat("bakedent", "clip_vs30", "bakedent_ps30", { ["$tcsize0"] = 4 })

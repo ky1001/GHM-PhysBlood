@@ -573,7 +573,6 @@ local function StampWoundRim(E, ent, pos, nrm, vel, r, vol, kind, stretch, bone,
 	E.Impact(ent, edgePos, nrm, flowVel, r * 0.56, vol * 0.14, kind, 0, math.max(stretch or 1, 2.2), 0.65, bone, woundX)
 end
 
-local streakTr = { mask = MASK_SOLID_BRUSHONLY }
 local function GaussA() return (math.random() + math.random() + math.random() - 1.5) * 1.414 end
 function W.RadialStreaks(fp, up, dir, n, oxy, btype)
 	local S = G.Surfaces
@@ -592,6 +591,8 @@ function W.RadialStreaks(fp, up, dir, n, oxy, btype)
 	local pF, pB = 0.62 * horiz, 0.22 * horiz
 	local Fo = G.Forensic
 	local laid = 0
+	local rise, drop = up * 8, up * 30
+	local streakTr = { mask = MASK_SOLID_BRUSHONLY, output = {} }
 	local function one()
 		local r = math.random()
 		local az, d, a, rmul
@@ -613,20 +614,21 @@ function W.RadialStreaks(fp, up, dir, n, oxy, btype)
 			rmul = 0.55
 		end
 		local h = side * math.cos(az) + fwd * math.sin(az)
-		local p0 = fp + h * d + up * 8
+		local p0 = fp + h * d + rise
 		streakTr.start = p0
-		streakTr.endpos = p0 - up * 30
+		streakTr.endpos = p0 - drop
 		local tr = util.TraceLine(streakTr)
 		if tr.Hit and not tr.StartSolid and not tr.HitSky and tr.HitNormal.z > 0.5 then
 			local sp = U.RandRange(180, 420)
 			local nrm = tr.HitNormal
-			local vel = h * (math.cos(a) * sp) - nrm * (math.sin(a) * sp)
+			local sine = math.sin(a)
+			local vn = sine * sp
+			local vel = h * (math.cos(a) * sp) - nrm * vn
 			-- (radius in mm: many specks, a few drops)
 			local rmm = (0.4 + 2.2 * math.random() ^ 3) * rmul
-			local vn = math.sin(a) * sp
 			local R = (Fo and Fo.StainVn) and Fo.StainVn(rmm, vn) or (rmm * 2.6 * G.MM_TO_UNITS)
 			local vol = 4.18879 * rmm * rmm * rmm
-			local elong = math.Clamp(1 / math.max(math.sin(a), 0.2), 1.0, 3.2)
+			local elong = math.Clamp(1 / math.max(sine, 0.2), 1.0, 3.2)
 			if S.Impact(tr.HitPos, nrm, vel, R, vol * 0.9, 0, U.RandRange(-15, 15), math.max(elong * 0.85, 1.0), 0.22, tr, oxy, btype) then
 				laid = laid + 1
 				-- a short tail only on the shallow, bigger drops of the forward spray
@@ -1414,6 +1416,9 @@ local function Tick(b, dt)
 	local grav = Vector(0, 0, -1)
 	local vel = ent:GetVelocity()
 	local d = E.Get(ent, false)
+    local coupled=not d and G.Flesh and G.Flesh.RetainFilm and GHMFL and GHMFL.Wounds
+        and GHMFL.Wounds.ReceiveFilm and GHMFL.Bodies and GHMFL.Bodies[ent]
+        and G.cv.flesh:GetBool() and G.cv.fleshbleed:GetFloat()>0 and E.YieldToFlesh and E.YieldToFlesh(ent)
 	local oxySum, oxyW = 0, 0
 	local left = Left(b)
 	local cf = W.CorpseFactor(b)
@@ -1620,7 +1625,11 @@ local function Tick(b, dt)
 						free = free + (e.surfAcc - feed)
 						e.surfAcc = 0
 					end
-				else free = rest end
+                elseif coupled and surfaceVol>0 then
+                    local kept=G.Flesh.RetainFilm(ent,e.bone,e.lpos,surfaceVol,nrm,now,pressure,pulse)
+                    free=rest-kept
+                else free=rest end
+                e.volumetric=coupled and true or nil
 				if G.Trails and free > 0 and nrm then free = free - G.Trails.Take(b, ent, e, pos, nrm, vel, free, dt) end
 				if e.kind == "artery" and not atRest then
 					e.acc = e.acc + free

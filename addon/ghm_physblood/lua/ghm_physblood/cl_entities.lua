@@ -417,7 +417,23 @@ local function ImpactToWorld(d, im)
 	return G.U.BoneToWorld(d.ent, im.bone, im.lpos, im.lnrm)
 end
 
+function E.YieldToFlesh(ent)
+	local fl = GHMFL
+	if not fl or not G.cv.fleshYield:GetBool() or not IsValid(ent) then return false end
+	local owned = (fl.Bodies and fl.Bodies[ent]) or ent.ghmflGore or ent.ghmflGib or ent.ghmflGibOf or ent.ghmflProxy or ent.ghmflCaster
+	if not owned then
+		local player = ent:IsPlayer()
+		local rag = ent:IsRagdoll() or ent:GetClass() == "class C_ClientRagdoll"
+		if not (player or rag or ent:IsNPC() or ent:IsNextBot()) then return false end
+		if player and fl.cv_sv_players and not fl.cv_sv_players:GetBool() then return false end
+		if rag and fl.cv_sv_corpses and not fl.cv_sv_corpses:GetBool() then return false end
+		if not fl.IsBody or not fl.IsBody(ent) then return false end
+	end
+	return G.Holes and G.Holes.FleshActive and G.Holes.FleshActive() or false
+end
+
 function E.Get(ent, create)
+	if E.YieldToFlesh(ent) then return nil end
 	local d = E.domains[ent]
 	if d then
 		if create and not IsLive(d) then E.Wake(d) end
@@ -681,6 +697,10 @@ function E.Transfer(from, to, living)
 	local d = E.domains[from]
 	if not d or not IsValid(to) then return false end
 	if to:GetModel() ~= d.model then return false end
+	if E.YieldToFlesh(to) then
+		E.Remove(from)
+		return false
+	end
 	if E.domains[to] and E.domains[to] ~= d then E.Remove(to) end
 	E.domains[from] = nil
 	d.ent = to
@@ -699,7 +719,7 @@ end
 
 E.pendingClone = E.pendingClone or {}
 function E.Clone(from, to)
-	if not E.domains[from] or not IsValid(to) then return false end
+	if not E.domains[from] or not IsValid(to) or E.YieldToFlesh(to) then return false end
 	E.pendingClone[to] = from
 	return true
 end
@@ -1159,6 +1179,8 @@ function E.Update(frameDt)
 		if not IsValid(ent) then
 			d.orphan = d.orphan or now
 			if now - d.orphan > 1.5 then E.Remove(ent) end
+		elseif E.domains[ent] ~= d or E.YieldToFlesh(ent) then
+			if E.domains[ent] == d then E.Remove(ent) end
 		elseif not IsValid(d.proxy) and not E.MakeProxy(d, ent) then
 			E.Remove(ent)
 		elseif IsLive(d) then

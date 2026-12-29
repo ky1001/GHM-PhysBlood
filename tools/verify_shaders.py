@@ -141,7 +141,7 @@ def compile_one(fxc: str, hlsl_path: str, workdir: str):
         ]
         return subprocess.run(cmd, capture_output=True, text=True)
 
-    opt_used = "1" if stem in ("surface_ps30","surfstatic_ps30") else "3"
+    opt_used = "1" if stem in ("surface_ps30","surfstatic_ps30","simfloor_ps30") else "3"
     r = run_fxc(opt_used)
     combined = (r.stdout + "\n" + r.stderr).strip()
     if (r.returncode != 0 or not os.path.exists(tmp_bin)) and "X4505" in combined:

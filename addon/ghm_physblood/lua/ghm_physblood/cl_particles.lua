@@ -68,6 +68,15 @@ local function UpdateThinK(dt, want, landMs, queueLoad, landCount)
 end
 P.UpdateThinK = UpdateThinK
 
+local spareDrops = {}
+local particleStats = { reused=0, mistChecks=0, clippedPuffs=0, areaChecks=0, clearRays=0 }
+P.particleStats = particleStats
+local function releaseDrop(p)
+	if #spareDrops >= 1024 then return end
+	p.vel, p.owner = nil,nil
+	spareDrops[#spareDrops+1] = p
+end
+
 function P.Spawn(o)
 	if not G.cv.enable:GetBool() then return end
 	spawnsNow = spawnsNow + 1
@@ -90,16 +99,21 @@ function P.Spawn(o)
 		P.CountedSpawn()
 		return G.Native.Spawn(o)
 	end
-	-- (1.26.8) a drop in flight is plain numbers (position, velocity, where its last trace ended): GMod's Vector methods
-	-- and fields are calls into the engine, and the solver made ~10 of them per drop per frame (plus 6 more to draw it)
-	local x, y, z = o.pos:Unpack()
-	local vx, vy, vz = o.vel:Unpack()
-	local p = {
-		x = x, y = y, z = z, vx = vx, vy = vy, vz = vz, tx = x, ty = y, tz = z, r = o.r or 1, spin = o.spin or 0,
-		stretch = o.stretch or 1, age = 0, life = o.life or 6, owner = o.owner, oxy = o.oxy or 0.75,
-		btype = o.btype or 0, broke = o.broke or false, ownerGrace = o.ownerGrace or 0.06,
-		flags = o.flags or 0, wc = 0,
-	}
+	local top = #spareDrops
+	local p = spareDrops[top]
+	if p then
+		spareDrops[top] = nil
+		particleStats.reused = particleStats.reused+1
+	else
+		p = {}
+	end
+	p.x,p.y,p.z = o.pos:Unpack()
+	p.tx,p.ty,p.tz = p.x,p.y,p.z
+	p.vx,p.vy,p.vz = o.vel:Unpack()
+	p.r,p.spin,p.stretch = o.r or 1,o.spin or 0,o.stretch or 1
+	p.age,p.wc,p.life = 0,0,o.life or 6
+	p.owner,p.oxy,p.btype = o.owner,o.oxy or .75,o.btype or 0
+	p.broke,p.ownerGrace,p.flags = o.broke or false,o.ownerGrace or .06,o.flags or 0
 	p.v = vol(p.r)
 	list[#list + 1] = p
 	return p
@@ -302,8 +316,10 @@ function P.UpdateHang(dt)
 				local fall = s.vol * (shake and 0.85 or 0.9)
 				local r = (fall / 4.18879) ^ (1 / 3)
 				if G.VAT and G.VAT.OnDrip then G.VAT.OnDrip(w, v, r, s.btype, s.ent, s.bone) end
-				P.Spawn({ pos = w - UP * (r * G.MM_TO_UNITS * 1.4), vel = v * 0.8 - UP * 8, r = r, owner = s.ent, oxy = s.oxy,
-					btype = s.btype, stretch = 1.7, spin = 0, ownerGrace = 0.2 })
+				local offset, velocity = UP*(r*G.MM_TO_UNITS*1.4), v*.8-UP*8
+				local drop = P.Spawn({pos=w-offset,vel=velocity,r=r,owner=s.ent,oxy=s.oxy,
+					btype=s.btype,stretch=1.7,spin=0,ownerGrace=.2})
+				if drop and not shake and G.Streams and G.Streams.Pull then G.Streams.Pull(s,offset,velocity,r) end
 				s.vol = s.vol - fall
 				s.drops = (s.drops or 0) + 1
 			end
@@ -317,6 +333,27 @@ end
 
 function P.HangCount() return #P.hang end
 
+-- A visual puff has no extra volume. Its physical spray already leaves the stain.
+local mistGravity = Vector(0,0,-40)
+local mistEnd = Vector()
+local mistRay = {mask=MASK_SOLID_BRUSHONLY,output={}}
+local mistFrame, mistCount = -1, 0
+local function puffLifetime(start, velocity, life)
+	local frame = FrameNumber()
+	if mistFrame~=frame then mistFrame,mistCount=frame,0 end
+	if mistCount>=32 then return life end
+	mistCount=mistCount+1
+	local drag = 5.5
+	local reach = (1-math.exp(-life*drag))/drag
+	mistEnd:SetUnpacked(start.x+velocity.x*reach,start.y+velocity.y*reach,
+		start.z+velocity.z*reach-40*(life-reach)/drag)
+	mistRay.start,mistRay.endpos = start,mistEnd
+	local r = util.TraceLine(mistRay)
+	particleStats.mistChecks=particleStats.mistChecks+1
+	if not r.Hit or r.StartSolid then return life end
+	particleStats.clippedPuffs=particleStats.clippedPuffs+1
+	return math.min(life,math.max(.018,-math.log(math.max(.0001,1-r.Fraction*reach*drag))/drag))
+end
 local emitter
 function P.Mist(pos, dir, amount, btype)
 	local d2 = pos:DistToSqr(EyePos())
@@ -342,10 +379,12 @@ function P.Mist(pos, dir, amount, btype)
 	if U.FluidColour255 and U.ShaderColours() then cr, cg, cb = U.FluidColour255(btype or 0, 0.8, 0.5, 1.4)
 	else cr, cg, cb = U.BloodColour(btype or 0, 0.75, 110) end
 	for i = 1, math.floor(3 + amount * 5) do
-		local pt = emitter:Add("particle/particle_smokegrenade", pos + VectorRand() * 1.5)
+		local start = pos + VectorRand() * 1.5
+		local pt = emitter:Add("particle/particle_smokegrenade",start)
 		if pt then
-			pt:SetVelocity(U.ConeDir(dir, 0.6) * U.RandRange(20, 90) * amount)
-			pt:SetDieTime(U.RandRange(0.35, 0.9))
+			local velocity = U.ConeDir(dir,0.6)*(U.RandRange(20,90)*amount)
+			pt:SetVelocity(velocity)
+			pt:SetDieTime(puffLifetime(start,velocity,U.RandRange(.35,.9)))
 			pt:SetStartAlpha(math.Clamp(60 * amount, 20, 140))
 			pt:SetEndAlpha(0)
 			pt:SetStartSize(U.RandRange(1, 3))
@@ -353,7 +392,7 @@ function P.Mist(pos, dir, amount, btype)
 			pt:SetColor(cr, cg, cb)
 			pt:SetLighting(true)
 			pt:SetAirResistance(120)
-			pt:SetGravity(Vector(0, 0, -40))
+			pt:SetGravity(mistGravity)
 			pt:SetRoll(math.Rand(0, 360))
 			pt:SetRollDelta(math.Rand(-1, 1))
 		end
@@ -631,7 +670,8 @@ local function Partner(owner)
 	return nil
 end
 local passTr = { Hit = false }
-local farTrace = { mask = MASK_SHOT, filter = farFilter }
+local farTrace = { mask = MASK_SHOT, filter = farFilter, output = {} }
+local farStart,farEnd = Vector(),Vector()
 
 function P.FarOK(pos)
 	local eye = EyePos()
@@ -667,7 +707,8 @@ local function FarPath(f)
 	local t, life = 0, math.min(o.life or 6, 4)
 	local grace = o.ownerGrace or 0.06
 	local owner = IsValid(o.owner) and o.owner or nil
-	local a, b = Vector(), Vector()
+	local a, b = farStart,farEnd
+	local partner = t < grace and owner and Partner(owner) or nil
 	local traces = 0
 	while t < life do
 		local ax, ay, az, at = x, y, z, t
@@ -688,12 +729,12 @@ local function FarPath(f)
 		a:SetUnpacked(ax, ay, az)
 		b:SetUnpacked(x, y, z)
 		farFilter[1] = (at < grace) and owner or nil
-		farFilter[2] = (at < grace) and owner and Partner(owner) or nil
+		farFilter[2] = (at < grace) and partner or nil
 		farTrace.start, farTrace.endpos = a, b
 		local tr = util.TraceLine(farTrace)
 		traces = traces + 1
 		-- (1.26.8) starting inside a body that is not the world (the ragdoll an NPC just turned into): pass through
-		if tr.StartSolid and not tr.HitWorld and IsValid(tr.Entity) and at < 0.25 then tr = { Hit = false } end
+		if tr.StartSolid and not tr.HitWorld and IsValid(tr.Entity) and at < 0.25 then tr = passTr end
 		local ct = G.U.TraceCorpses(a, tr.Hit and tr.HitPos or b, (at < grace) and owner or nil)
 		if ct then tr = ct end
 		if tr.Hit then
@@ -746,7 +787,7 @@ end
 
 function P.FarCount() return #P.far + #P.landing end
 
-local traceData = { mask = MASK_SHOT, output = {} }
+local traceData = { mask = MASK_SHOT, output = {}, start = trA, endpos = trB }
 local flt = {}
 traceData.filter = flt
 local nBase = 0
@@ -762,6 +803,37 @@ local function BaseFilter()
 	if lp.GetHands then add(lp:GetHands()) end
 end
 
+-- Cache only empty swept volumes, never a hit. All filters, dynamic contacts and
+-- wound hitboxes still use the per-drop ray when the volume is occupied.
+local broadStart,broadEnd = Vector(),Vector()
+local areaRay = {mask=MASK_SHOT,output={},start=broadStart,endpos=broadEnd,
+	mins=Vector(-8,-8,-8),maxs=Vector(8,8,8)}
+local areaTime,areaX,areaY,areaZ,areaFree = {},{},{},{},{}
+local boxLow,boxHigh = Vector(),Vector()
+local areaStep,areaWait,areaBudget = 0,0,0
+local function emptySprayPath(p)
+	local x,y,z = floor(p.tx*.125)*8+4,floor(p.ty*.125)*8+4,floor(p.tz*.125)*8+4
+	if abs(p.x-x)>7.95 or abs(p.y-y)>7.95 or abs(p.z-z)>7.95 then return false end
+	local slot = floor((x*59+y*97+z*131)*.125)%256+1
+	if areaTime[slot]~=areaStep or areaX[slot]~=x or areaY[slot]~=y or areaZ[slot]~=z then
+		if areaBudget<=0 then return false end
+		areaBudget=areaBudget-1
+		broadStart:SetUnpacked(x,y,z)
+		broadEnd:SetUnpacked(x,y,z+.01)
+		local hit = util.TraceHull(areaRay)
+		areaTime[slot],areaX[slot],areaY[slot],areaZ[slot]=areaStep,x,y,z
+		local clear = hit and not (hit.Hit or hit.StartSolid or hit.AllSolid)
+		if clear and ents and ents.FindInBox then
+			-- Hull traces alone can overlook animated hitboxes.
+			boxLow:SetUnpacked(x-9,y-9,z-9)
+			boxHigh:SetUnpacked(x+9,y+9,z+9)
+			clear = #ents.FindInBox(boxLow,boxHigh)==0
+		end
+		areaFree[slot] = clear
+		particleStats.areaChecks = particleStats.areaChecks+1
+	end
+	return areaFree[slot]
+end
 local newDrops = {}
 
 function P.Step(dt)
@@ -805,6 +877,10 @@ function P.Step(dt)
 	local tTr, nTr, nTimed, landTime, nLanded = 0, 0, 0, 0, 0
 	local i = 1
 	local nNew = 0
+	areaStep,areaBudget=areaStep+1,24
+	local broad = n>=96 and util.TraceHull and areaStep>=areaWait
+	local beforeChecks,beforeClear = particleStats.areaChecks,particleStats.clearRays
+	local lastOwner, lastPartner
 	while i <= n do
 		local p = list[i]
 		local age = p.age + dt
@@ -851,17 +927,22 @@ function P.Step(dt)
 				local t0 = timed and SysTime()
 				trA:SetUnpacked(p.tx, p.ty, p.tz)
 				trB:SetUnpacked(p.x, p.y, p.z)
-				traceData.start = trA
-				traceData.endpos = trB
-				local inGrace = age < p.ownerGrace and IsValid(p.owner)
-				local partner = inGrace and Partner(p.owner) or nil
-				flt[nBase + 1] = inGrace and p.owner or nil
-				flt[nBase + 2] = partner
-				local tr = util.TraceLine(traceData)
+				local owner = age < p.ownerGrace and IsValid(p.owner) and p.owner or nil
+				if owner ~= lastOwner then
+					lastOwner, lastPartner = owner, owner and Partner(owner) or nil
+					flt[nBase + 1], flt[nBase + 2] = lastOwner, lastPartner
+				end
+				local tr
+				if broad and r <= .42 and emptySprayPath(p) then
+					particleStats.clearRays = particleStats.clearRays+1
+					tr=passTr
+				else
+					tr=util.TraceLine(traceData)
+				end
 				-- (1.26.8) a drop thrown from inside a body that is not the world (the ragdoll an NPC just turned into,
 				-- there before PhysBlood knows it is that NPC's): it passes through instead of vanishing
 				if tr.StartSolid and not tr.HitWorld and IsValid(tr.Entity) and age < 0.25 then tr = passTr end
-				local ct = U.TraceCorpses(trA, tr.Hit and tr.HitPos or trB, inGrace and (partner or p.owner) or nil)
+				local ct = U.TraceCorpses(trA, tr.Hit and tr.HitPos or trB, lastPartner or owner)
 				if ct then tr = ct end
 				-- the time of the traces alone (the landings have their own limits: LandingExtras)
 				if timed then tTr, nTimed = tTr + (SysTime() - t0), nTimed + 1 end
@@ -871,6 +952,8 @@ function P.Step(dt)
 						local lt0 = SysTime()
 						p.vel = Vector(vx, vy, vz)
 						P.Land(p, tr)
+						lastOwner, lastPartner = nil, nil
+						flt[nBase + 1], flt[nBase + 2] = nil, nil
 						landTime = landTime + (SysTime() - lt0)
 						nLanded = nLanded + 1
 					end
@@ -888,6 +971,7 @@ function P.Step(dt)
 			end
 		end
 		if dead then
+			releaseDrop(p)
 			list[i] = list[n]
 			list[n] = nil
 			n = n - 1
@@ -895,6 +979,8 @@ function P.Step(dt)
 			i = i + 1
 		end
 	end
+	local checks = particleStats.areaChecks-beforeChecks
+	if checks>3 and particleStats.clearRays-beforeClear<checks*5 then areaWait=areaStep+10 end
 	-- the trace count for the next frame: what fits into the time
 	if nTimed >= 4 then
 		local per = tTr / nTimed
@@ -1122,23 +1208,22 @@ function P.Draw()
 		local cnt = Cnt(want, onSurf)
 		if cnt == 0 then return true end
 		render.SetMaterial(mat)
-		mesh.Begin(MATERIAL_QUADS, cnt)
-		local ok, err = pcall(function()
-		local mPos, mTC, mAdv = mesh.Position, mesh.TexCoord, mesh.AdvanceVertex
-		for k = 1, n do
-			if Use(k, want, onSurf) then
-			vpos:SetUnpacked(BX[k], BY[k], BZ[k])
-			local vx, vy, vz, rmm, st = BVX[k], BVY[k], BVZ[k], BR[k], (BS[k] or 1) + 100 * (BT[k] or 0) + 1000 * (BO[k] or 7)
-			local ru = math.max(rmm * MM, 0.035)
-			local trail = math.min(math.sqrt(vx * vx + vy * vy + vz * vz) * trailK, ru * 12)
-			mPos(vpos) mTC(0, -1, 1, ru, st) mTC(1, vx, vy, vz, trail) mAdv()
-			mPos(vpos) mTC(0, 1, 1, ru, st) mTC(1, vx, vy, vz, trail) mAdv()
-			mPos(vpos) mTC(0, 1, -1, ru, st) mTC(1, vx, vy, vz, trail) mAdv()
-			mPos(vpos) mTC(0, -1, -1, ru, st) mTC(1, vx, vy, vz, trail) mAdv()
+		local k = 0
+		local ok, err = G.GPU.DrawDropBatches(cnt, function(first, last)
+			local mPos, mTC, mAdv = mesh.Position, mesh.TexCoord, mesh.AdvanceVertex
+			for i = first, last do
+				repeat k = k + 1 until k > n or Use(k, want, onSurf)
+				if k > n then error("drop batch count mismatch") end
+				vpos:SetUnpacked(BX[k], BY[k], BZ[k])
+				local vx, vy, vz, rmm, st = BVX[k], BVY[k], BVZ[k], BR[k], (BS[k] or 1) + 100 * (BT[k] or 0) + 1000 * (BO[k] or 7)
+				local ru = math.max(rmm * MM, 0.035)
+				local trail = math.min(math.sqrt(vx * vx + vy * vy + vz * vz) * trailK, ru * 12)
+				mPos(vpos) mTC(0, -1, 1, ru, st) mTC(1, vx, vy, vz, trail) mAdv()
+				mPos(vpos) mTC(0, 1, 1, ru, st) mTC(1, vx, vy, vz, trail) mAdv()
+				mPos(vpos) mTC(0, 1, -1, ru, st) mTC(1, vx, vy, vz, trail) mAdv()
+				mPos(vpos) mTC(0, -1, -1, ru, st) mTC(1, vx, vy, vz, trail) mAdv()
 			end
-		end
 		end)
-		mesh.End()
 		if not ok then ErrorNoHalt("[GHMPB] drop draw: " .. tostring(err) .. "\n") end
 		return ok
 	end
@@ -1156,7 +1241,7 @@ end
 
 function P.Clear()
     if G.Remix and G.Remix.ClearAir then G.Remix.ClearAir() end
-	for i = #list, 1, -1 do list[i] = nil end
+	for i = #list, 1, -1 do releaseDrop(list[i]) list[i] = nil end
 	P.far, P.landing = {}, {}
 	for i = #P.hang, 1, -1 do P.hang[i] = nil end
 	for k = #pending, 1, -1 do pending[k] = nil end

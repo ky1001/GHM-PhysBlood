@@ -60,8 +60,8 @@ local function Frame(dir)
 end
 F.Frame = Frame
 
-function F.ConeAsym(dir, upDeg, downDeg, sideDeg)
-	local side, up = Frame(dir)
+function F.ConeAsym(dir, upDeg, downDeg, sideDeg, side, up)
+	if not side then side, up = Frame(dir) end
 	local e = gauss() * 0.5
 	e = (e >= 0 and e * upDeg or e * downDeg)
 	e = math.Clamp(e, -downDeg, upDeg)
@@ -163,13 +163,12 @@ function F.MistCloud(pos, dir, speedUps, cone, amount, btype, expirated, sizeMul
 			pt:SetBounce(0)
 			pt:SetAirResistance(0)
 			pt:SetNextThink(CurTime())
-			local drift = VectorRand() * 2.5
+			local target = SETTLE + VectorRand() * 2.5
 			pt:SetThinkFunction(function(p)
 				local now = CurTime()
 				local dt = FrameTime()
 				local age = now - born
 				local v = p:GetVelocity()
-				local target = SETTLE + drift
 				p:SetVelocity(target + (v - target) * math.exp(-dt / tau))
 				tau = math.min(tau * (1 + dt * 6), 0.6)
 				local sz = s0 + (s1 - s0) * (1 - math.exp(-age / 0.09)) + age * 3 * sm
@@ -459,6 +458,36 @@ local crbMats = {}
 -- engine decals: at most 16 at once, then 10 a second (a magazine dumped into a crowd does not churn the decal list)
 local crbTokens, crbT = 16, 0
 F.crbStats = F.crbStats or { decals = 0, failed = 0, throttled = 0, typed = 0 }
+local function DecalMaterial(i,btype,red)
+	local key = btype * 100 + i
+	local m = crbMats[key]
+	if m == nil then
+		m = Material(red and ("ghm_physblood/crb/bp" .. i) or ("ghm_physblood/crb/t" .. btype .. "_bp" .. i))
+		if not m or (m.IsError and m:IsError()) then m = false end
+		crbMats[key] = m
+	end
+    return m
+end
+
+local cursor,nextLoad,lastFrame=1,0,-1
+hook.Add("Think","ghmpb_prime_splatter",function()
+    local decals=G.CRBDecals
+    if not decals or not IsValid(LocalPlayer()) then return end
+    if cursor>#decals then hook.Remove("Think","ghmpb_prime_splatter") return end
+    local now=RealTime()
+    if now<nextLoad or lastFrame==FrameNumber() then return end
+    if not G.cv.enable:GetBool() or not cvCrbDecals:GetBool() then nextLoad=now+1 return end
+    if RealFrameTime()>.044 or (G.HasAnyBlood and G.HasAnyBlood()) then nextLoad=now+.25 return end
+    if GHMFL and GHMFL.Model and GHMFL.Model.job then return end
+    lastFrame=FrameNumber()
+    nextLoad=now+.035
+    local start=SysTime()
+    DecalMaterial(cursor,0,true)
+    cursor=cursor+1
+    F.crbStats.warmed=cursor-1
+    F.crbStats.maxWarmMs=math.max(F.crbStats.maxWarmMs or 0,(SysTime()-start)*1000)
+    if G.Budget and G.Budget.WarmSpent then G.Budget.WarmSpent(start) end
+end)
 function F.CRBDecal(pos, n, sizeU, ent, btype, dir)
 	local D = GHMPB.CRBDecals
 	btype = btype or 0
@@ -472,13 +501,7 @@ function F.CRBDecal(pos, n, sizeU, ent, btype, dir)
 	crbTokens = crbTokens - 1
 	local i = red and math.random(1, #D) or list[math.random(1, #list)]
 	if not D[i] then return false end
-	local key = btype * 100 + i
-	local m = crbMats[key]
-	if m == nil then
-		m = Material(red and ("ghm_physblood/crb/bp" .. i) or ("ghm_physblood/crb/t" .. btype .. "_bp" .. i))
-		if not m or (m.IsError and m:IsError()) then m = false end
-		crbMats[key] = m
-	end
+	local m = DecalMaterial(i,btype,red)
 	if not m then F.crbStats.failed = F.crbStats.failed + 1 return false end
 	local W = GHMPB.CRB_DECAL_UNITS or 30.72
 	local s = sizeU / math.max(D[i].r * W, 1)
@@ -550,6 +573,7 @@ function F.Spatter(hp, hn, dd, sizeU, btype, oxy, tr, energy, ent, set)
 	local b = hn:Cross(t)
 	if math.random() < 0.5 then b = -b end
 	local shift = (E - 1) * 0.35
+	local surfaceLift = hn * 0.05
 	-- how many of the drops: the biggest third always (fewer for weak hits), the rest thinned by energy, distance and
 	-- battles
 	local dist = hp:Distance(EyePos())
@@ -571,9 +595,10 @@ function F.Spatter(hp, hn, dd, sizeU, btype, oxy, tr, energy, ent, set)
 			local rU = r * sizeU * sc * (0.85 + 0.15 * E) * U.RandRange(0.8, 1.2)
 			if set and rU > 0.5 then rU = 0.5 end -- (1.26.10h) forensic sets: droplets only, nothing over ~1 cm
 			if rU >= 0.08 and (i < big or rU >= minR) then
-				local pos = hp + (t * ((u + shift) * E) + b * v) * sizeU * sc + t1 * U.RandRange(-jit, jit) + t2 * U.RandRange(-jit, jit) + hn * 0.05
-				local dir, st = t * math.cos(ang) + b * math.sin(ang), el
-				if E > 1.25 then dir, st = t, math.min(el * math.sqrt(E), 4) end
+				local pos = hp + (t * ((u + shift) * E) + b * v) * sizeU * sc + t1 * U.RandRange(-jit, jit) + t2 * U.RandRange(-jit, jit) + surfaceLift
+				local dir, st
+				if E > 1.25 then dir, st = t, math.min(el * math.sqrt(E), 4)
+				else dir, st = t * math.cos(ang) + b * math.sin(ang), el end
 				st = math.max(st or 1, 1)
 				local sa = 1 / st
 				local vel = (dir * math.sqrt(math.max(1 - sa * sa, 0)) - hn * sa) * 260
@@ -894,7 +919,7 @@ function F.ExitPlume(ent, pos, dir, prof, e, btype, oxy, mul, head, flt)
 	-- heavy rounds tear out a few chunks of blood that fly on fast
 	if (prof.chunks or 0) > 0 and G.Particles and G.Particles.Spawn then
 		for _ = 1, math.floor(prof.chunks * e * math.min(mul, 2) + math.random()) do
-			local d = F.ConeAsym(dir, 10 * spread, 12 * spread, 10 * spread)
+			local d = F.ConeAsym(dir, 10 * spread, 12 * spread, 10 * spread, side, up)
 			spawnDrop(start, d * U.RandRange(9, 18) * F.UPM * sp, F.Diameter("chunk", sz), ent, F.oxy * 0.95, ChunkType(btype), 0.12, U.RandRange(1.2, 1.8))
 		end
 	end
@@ -908,11 +933,13 @@ function F.BackSpatter(ent, pos, nrm, bdir, S, btype, mul, flt, noExtras)
 	local back = -bdir
 	local vmax = math.max(8, 24 + gauss() * 6) * F.UPM * sp
 	local n, dk = Thin(math.floor((10 + 20 * math.min(S, 2.5)) * mul * amt + 0.5))
+	local side, up = Frame(back)
+	local origin = pos + nrm * 0.4
 	for i = 1, n do
-		local d = F.ConeAsym(back, 57 * spread, 30 * spread, 50 * spread)
+		local d = F.ConeAsym(back, 57 * spread, 30 * spread, 50 * spread, side, up)
 		local dmm = F.Diameter("gunshotBack", sz) * dk
 		local v = vmax * (0.25 + 0.75 * math.random() ^ 0.7) * math.Clamp((0.4 / dmm) ^ 0.2, 0.7, 1.3)
-		spawnDrop(pos + nrm * 0.4 + d * U.RandRange(0, 0.4), d * v, dmm, ent, F.oxy, btype, 0.08, U.RandRange(1, 1.5))
+		spawnDrop(origin + d * U.RandRange(0, 0.4), d * v, dmm, ent, F.oxy, btype, 0.08, U.RandRange(1, 1.5))
 	end
 	local useFlt = not noExtras and (flt or (F.PlumeFilter and F.PlumeFilter(ent, pos + nrm * 0.5, mistFlt))) or nil
 	if not noExtras then
@@ -933,15 +960,17 @@ function F.ForwardSpatter(ent, pos, nrm, bdir, S, btype, mul, flt, noExtras)
 	local sz, sp, spread, amt = cvs()
 	local vmax = math.max(20, 47 + gauss() * 5) * F.UPM * sp
 	local n, dk = Thin(math.floor((24 + 46 * math.min(S, 2.5)) * mul * amt + 0.5))
+	local side, up = Frame(bdir)
+	local origin = pos + nrm * 0.4
 	for i = 1, n do
-		local d = F.ConeAsym(bdir, 27 * spread, 28 * spread, 26 * spread)
+		local d = F.ConeAsym(bdir, 27 * spread, 28 * spread, 26 * spread, side, up)
 		local dmm = F.Diameter("gunshotFwd", sz) * dk
 		local v = vmax * (0.2 + 0.8 * math.random() ^ 0.6) * math.Clamp((0.5 / dmm) ^ 0.2, 0.7, 1.3)
-		spawnDrop(pos + nrm * 0.4 + d * U.RandRange(0, 0.6), d * v, dmm, ent, F.oxy, BigDropType(btype, dmm), 0.12, U.RandRange(1.0, 1.3))
+		spawnDrop(origin + d * U.RandRange(0, 0.6), d * v, dmm, ent, F.oxy, BigDropType(btype, dmm), 0.12, U.RandRange(1.0, 1.3))
 	end
 	local chunks = math.floor((1 + 2 * math.min(S, 1.5)) * mul + math.random())
 	for i = 1, chunks do
-		local d = F.ConeAsym(bdir, 15 * spread, 18 * spread, 14 * spread)
+		local d = F.ConeAsym(bdir, 15 * spread, 18 * spread, 14 * spread, side, up)
 		spawnDrop(pos + nrm * 0.4, d * vmax * U.RandRange(0.1, 0.26), F.Diameter("chunk", sz), ent, F.oxy * 0.95, ChunkType(btype), 0.12, U.RandRange(1.0, 1.5))
 	end
 	local useFlt = not noExtras and (flt or (F.PlumeFilter and F.PlumeFilter(ent, pos + nrm * 0.5, mistFlt))) or nil
@@ -1112,10 +1141,12 @@ function F.BlastSpatter(ent, sites, d, P, btype, mul, oxy)
 	local nGround = math.floor((24 + 44 * Pc) * mul * amt + 0.5)
 	local nClump = math.floor((6 + 14 * Pc) * mul + math.random())
 	local nBack = math.floor(nFan * 0.14 + 0.5)
-	local function src(s) return s.pos + d * 6 + VectorRand() * 2.5 end
+	local offset = d * 6
+	local fanSide, fanUp = Frame(axis)
+	local function src(s) return s.pos + offset + VectorRand() * 2.5 end
 	for _ = 1, nFan do
 		local s = pick()
-		local dirn = F.ConeAsym(axis, 32 * spread, 22 * spread, 58 * spread)
+		local dirn = F.ConeAsym(axis, 32 * spread, 22 * spread, 58 * spread, fanSide, fanUp)
 		local dmm = F.Diameter("blast", sz)
 		local v = vmax * (0.2 + 0.8 * math.random() ^ 0.65) * math.Clamp((0.8 / dmm) ^ 0.25, 0.65, 1.45)
 		spawnDrop(src(s), dirn * v, dmm, ent, oxy, btype, 0.25, U.RandRange(1.4, 2.6))
@@ -1131,7 +1162,7 @@ function F.BlastSpatter(ent, sites, d, P, btype, mul, oxy)
 	end
 	for _ = 1, nClump do
 		local s = pick()
-		local dirn = F.ConeAsym(axis, 38 * spread, 15 * spread, 42 * spread)
+		local dirn = F.ConeAsym(axis, 38 * spread, 15 * spread, 42 * spread, fanSide, fanUp)
 		spawnDrop(src(s), dirn * U.RandRange(6, 15) * F.UPM * sp, F.Diameter("blastClump", sz), ent, oxy * 0.95, ChunkType(btype), 0.25, U.RandRange(2.0, 3.4))
 	end
 	local nSheet = math.floor((14 + 16 * Pc) * math.min(mul, 2) + math.random())

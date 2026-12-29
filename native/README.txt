@@ -10,4 +10,4 @@ To return to Lua, close the game and move that DLL out of lua/bin.
 Use the built-in Lua solver on 32-bit clients.
 
 Source and checksums
-https://github.com/ky1001/GHM-PhysBlood/releases/tag/v2.1.17
+https://github.com/ky1001/GHM-PhysBlood/releases/tag/v2.1.18

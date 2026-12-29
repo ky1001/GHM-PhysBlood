@@ -4,7 +4,7 @@ rem  GHM PhysBlood - shader pack installer
 rem
 rem  A plain batch file: no PowerShell, no downloads, nothing encoded. Open it in Notepad to read it.
 rem  It copies the files from the "garrysmod" folder next to it into your Garry's Mod folder:
-rem    garrysmod\shaders\fxc\ghmpbc22_*.vcs           compiled shaders, source in shadersrc\ on GitHub
+rem    garrysmod\shaders\fxc\ghmpbc23_*.vcs           compiled shaders, source in shadersrc\ on GitHub
 rem  It shows where it found Garry's Mod and asks before it copies anything. It deletes nothing.
 rem  Older copies of these same files are replaced.
 rem
@@ -18,7 +18,7 @@ echo  GHM PhysBlood - shader pack installer
 echo  -------------------------------------
 echo.
 
-if not exist "%HERE%garrysmod\shaders\fxc\ghmpbc22_surface_ps30.vcs" (
+if not exist "%HERE%garrysmod\shaders\fxc\ghmpbc23_surface_ps30.vcs" (
 	echo  The shader files are not next to this file.
 	echo  Extract the WHOLE zip into a folder first, then run this file from that folder.
 	goto :done
@@ -55,7 +55,7 @@ if not errorlevel 1 (
 
 if not exist "!GMOD!\garrysmod\shaders\fxc\" mkdir "!GMOD!\garrysmod\shaders\fxc"
 set "FAILED="
-copy /y "%HERE%garrysmod\shaders\fxc\ghmpbc22_*.vcs" "!GMOD!\garrysmod\shaders\fxc\" >nul || set "FAILED=1"
+copy /y "%HERE%garrysmod\shaders\fxc\ghmpbc23_*.vcs" "!GMOD!\garrysmod\shaders\fxc\" >nul || set "FAILED=1"
 
 echo.
 if defined FAILED (

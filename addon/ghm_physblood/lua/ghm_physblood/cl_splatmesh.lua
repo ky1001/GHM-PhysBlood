@@ -1,4 +1,4 @@
--- GHM PhysBlood 1.26.7 (Claude, Cowork chat, 2026-10-27): the Crisis Response Blood splats drawn by PhysBlood itself.
+-- Crisis Response Blood splats drawn by PhysBlood.
 --
 -- GHM: "the decals disappear, I know it's an engine issue, but can we do something about it". Engine decals are
 -- limited (mp_decals, 200 in multiplayer; r_decals in single player) and the engine also removes a decal when newer

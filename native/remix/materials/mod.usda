@@ -15,8 +15,14 @@ def Xform "RootNode"
                 custom asset info:mdl:sourceAsset = @AperturePBR_Opacity.mdl@
                 custom token info:mdl:sourceAsset:subIdentifier = "AperturePBR_Opacity"
                 custom asset inputs:diffuse_texture = @./pool.dds@
+                custom bool inputs:use_legacy_alpha_state = 0
+                custom bool inputs:blend_enabled = 1
+                custom int inputs:blend_type = 0
+                custom bool inputs:inverted_blend = 0
+                custom int inputs:alpha_test_type = 0
+                custom float inputs:opacity_constant = 1
                 custom float inputs:metallic_constant = 0
-                custom float inputs:reflection_roughness_constant = 0.315
+                custom float inputs:reflection_roughness_constant = 0.165
                 custom asset inputs:reflectionroughness_texture = @./pool_rough.dds@
                 token outputs:out
             }
@@ -30,8 +36,14 @@ def Xform "RootNode"
                 custom asset info:mdl:sourceAsset = @AperturePBR_Opacity.mdl@
                 custom token info:mdl:sourceAsset:subIdentifier = "AperturePBR_Opacity"
                 custom asset inputs:diffuse_texture = @./pool.dds@
+                custom bool inputs:use_legacy_alpha_state = 0
+                custom bool inputs:blend_enabled = 1
+                custom int inputs:blend_type = 0
+                custom bool inputs:inverted_blend = 0
+                custom int inputs:alpha_test_type = 0
+                custom float inputs:opacity_constant = 1
                 custom float inputs:metallic_constant = 0
-                custom float inputs:reflection_roughness_constant = 0.315
+                custom float inputs:reflection_roughness_constant = 0.165
                 custom asset inputs:reflectionroughness_texture = @./pool_rough.dds@
                 token outputs:out
             }

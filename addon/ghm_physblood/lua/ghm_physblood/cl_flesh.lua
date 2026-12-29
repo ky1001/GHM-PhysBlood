@@ -18,6 +18,18 @@ local STRENGTH = { head = 1.6, l_upperarm = 1.3, r_upperarm = 1.3, l_forearm = 1
 
 function FL.Active() return GHMFL ~= nil end
 
+function FL.RetainFilm(ent,bone,lp,amount,nrm,now,pressure,pulse)
+    local fl=GHMFL
+    local W=fl and fl.Wounds
+    if not W or not W.ReceiveFilm or not G.cv.flesh:GetBool() or G.cv.fleshbleed:GetFloat()<=0
+        or amount<=0 then return 0 end
+    if G.Lite and G.Lite.on then
+        if not (G.Lite.remix and fl.Remix and fl.Remix.active) then return 0 end
+        if not G.cv.fleshYield:GetBool() or not G.cv.enable:GetBool() then return 0 end
+    end
+    return W.ReceiveFilm(ent,bone,lp,amount,nrm and nrm.z or 0,now,pressure,pulse)
+end
+
 local function Chain(ent, key)
 	if GHMFL and GHMFL.Anatomy and GHMFL.Anatomy.Get then
 		local ok, sk = pcall(GHMFL.Anatomy.Get, ent)
@@ -152,8 +164,8 @@ local function OnVesselHit(ev)
 	local W = G.Wounds
 	if not W or not W.Body or not W.AddEmitter then return false end
 	local b = W.Body(ent)
-        b.priorityUntil=CurTime()+.32
 	if not b then return false end
+    b.priorityUntil=CurTime()+.32
 
 	local bone = ev.bone or 0
 	local wpos = ev.worldPos or ent:WorldSpaceCenter()
@@ -338,8 +350,8 @@ local function OnFleshWound(ent, wpos, wnrm, dir, bone, hitPart, kind, s, fatal,
 	local W = G.Wounds
 	if W and W.Body and W.AddEmitter and U and U.BoneToLocal then
 		local b = W.Body(ent)
-        b.priorityUntil=CurTime()+.32
 		if b then
+            b.priorityUntil=CurTime()+.32
 			local lp, ln = U.BoneToLocal(ent, bone or 0, rimPos, wnrm or -dir)
 			if lp and ln then
 				local scale = G.cv.fleshbleed:GetFloat() * (G.cv.bleed and G.cv.bleed:GetFloat() or 1)
@@ -466,7 +478,12 @@ local function Feed(ent,body,a,bt,vel,moving,lying,age)
     local cloth=surface=="cloth" or surface=="denim"
     local bias=surface=="denim" and 1.65 or cloth and 1.36 or surface=="metal" and .42 or 1
     local film=math.min(vol*.82,vol*amount/(amount+runoff)*bias)
-    if film>0 and not (G.Entities and G.Entities.Impact and
+    if film>0 and G.Entities and G.Entities.YieldToFlesh and G.Entities.YieldToFlesh(ent) then
+        local bone=a.bone or U.NearestBone(ent,a.pos) or 0
+        local lp=U.BoneToLocal(ent,bone,a.pos)
+        local _,pressure,_,beat=G.Wounds.Pulse(ent,CurTime())
+        film=FL.RetainFilm(ent,bone,lp,film,wn,CurTime(),pressure,beat)
+    elseif film>0 and not (G.Entities and G.Entities.Impact and
         G.Entities.Impact(ent,a.pos,wn,dn*48+Vector(0,0,-20),radius*math.sqrt(bias),film,1,0,
             cloth and 1.85 or 2.5,.22,a.bone or U.NearestBone(ent,a.pos) or 0,{btype=bt,oxy=oxy})) then film=0 end
     local free=vol-film
@@ -526,6 +543,35 @@ local function Service(ent,fb,anchors,bt,vel,moving,lying,now,limit,cadence)
     end
 end
 
+local function ContactFilm(ent,b,now)
+    local sm=G.Smear
+    local st=sm and sm.state and sm.state[ent]
+    local W=GHMFL.Wounds
+    if not st or not W or not W.SoakContact or not G.cv.smear:GetBool() or not G.cv.pickup:GetBool()
+        or not G.Entities.YieldToFlesh or not G.Entities.YieldToFlesh(ent) then return end
+    local parts=sm.parts[ent:GetModel() or ""]
+    if not parts or #parts==0 then return end
+    local cursor=st.filmPart or 0
+    for j=1,#parts do
+        local index=(cursor+j-1)%#parts+1
+        local part=parts[index]
+        local ps=st.parts[part.key]
+        if ps and ps.h and ps.h>.065 and ps.last and ps.lastN and ps.lastP and ps.sampleAt
+            and (ps.frost or 0)<.7 and now-(ps.hT or 0)<.46 and ps.hT~=ps.filmAt
+            and (ps.btype==nil or ps.btype==b.btype)
+            and not (G.Contact and G.Contact.Collapsed(ent,part.bone)) then
+            local r=part.r*math.Clamp(ent:GetModelScale() or 1,.15,4)
+            if ps.last:DistToSqr(ps.sampleAt)<r*r and ps.lastP:DistToSqr(ps.last)<(r+1.15)^2 then
+                ps.filmAt=ps.hT
+                st.filmPart=index
+                local point=ps.last+ps.lastN*math.min(.65,r*.23)
+                ps.filmSite=W.SoakContact(b,ent,part.bone,point,-ps.lastN,r,ps.h,ps.filmSite)
+                return
+            end
+        end
+    end
+end
+
 function FL.Update()
 	for e in pairs(FL.gibs) do if not IsValid(e) then FL.gibs[e] = nil end end
 	if not FL.Active() or not G.cv.enable:GetBool() or not G.cv.flesh:GetBool() or (G.Lite and G.Lite.on) or G.cv.fleshbleed:GetFloat()<=0 or G.cv.bleed:GetFloat()<=0 or G.cv_sv_bleed:GetFloat()<=0 then return end
@@ -574,7 +620,7 @@ function FL.Update()
 				v.em.rate = v.baseRate * (vb0 and (.45+.55*vl0) or press)
 				if v.baseJet then v.em.jet = v.baseJet * (0.35 + 0.65 * press) end
 			end
-			if v.arterial and ArterialOn() and press > 0.20 and G.Streams and G.Streams.Feed and U and U.BoneToWorld then
+			if v.arterial and not (v.em and v.em.volumetric and v.em.jetNow and v.em.jetNow>80) and ArterialOn() and press > 0.20 and G.Streams and G.Streams.Feed and U and U.BoneToWorld then
 				local pulse = beat or (P and P.PulseOf) and P.PulseOf(e, now) or (math.max(0, math.sin(now * bpm / 60 * 6.283)) ^ 1.6)
 				if pulse > 0.45 then
 					G.Streams.Feed(v.streamKey, function()
@@ -630,7 +676,9 @@ function FL.Update()
 		local eye = EyePos()
 		local getNgAnchors = GHMFL.NextGen and GHMFL.NextGen.GetBleedAnchors
 		for ent, fb in pairs(GHMFL.Bodies) do
-			if IsValid(ent) and (fb.ent == nil or fb.ent == ent) and ent:GetPos():DistToSqr(eye) < 1100 * 1100 then
+            local valid=IsValid(ent) and ent:GetPos():DistToSqr(eye)<1100*1100
+            if valid then ContactFilm(ent,fb,now) end
+            if valid and (fb.ent==nil or fb.ent==ent) then
 				local ngAnchors = nil
 				if getNgAnchors then
 					local okNg, resNg = pcall(getNgAnchors, ent)

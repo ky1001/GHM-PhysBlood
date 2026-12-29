@@ -18,9 +18,10 @@ local materials={}
 function R.Get(name,tex)
     local m=materials[name]
     if m then return m end
-    m=CreateMaterial("ghmpb_rx1_"..name,"UnlitGeneric",{
+    local pool=name=="pool"
+    m=CreateMaterial(pool and "ghmpb_rx2_pool" or "ghmpb_rx1_"..name,"UnlitGeneric",{
         ["$basetexture"]=tex or ("ghm_physblood/remix/"..name),
-        ["$nocull"]="1", ["$vertexcolor"]="0", ["$vertexalpha"]="0",
+        ["$nocull"]="1", ["$vertexcolor"]="0", ["$vertexalpha"]=pool and "1" or "0",
         ["$translucent"]="1"
     })
     materials[name]=m
@@ -230,7 +231,7 @@ local function drawMarks(ent,list)
 end
 function R.DrawBodies(eye)
     for ent,b in pairs(G.Lite.bodies) do
-        if b.rxMarks and IsValid(ent) and not ent:GetNoDraw() and not ent:IsDormant()
+        if b.rxMarks and IsValid(ent) and not G.Entities.YieldToFlesh(ent) and not ent:GetNoDraw() and not ent:IsDormant()
            and (ent~=LocalPlayer() or ent:ShouldDrawLocalPlayer())
            and ent:GetPos():DistToSqr(eye)<9000000 and U.InViewPos(ent:WorldSpaceCenter(),ent:BoundingRadius()) then
             drawMarks(ent,b.rxMarks)
@@ -238,60 +239,92 @@ function R.DrawBodies(eye)
     end
 end
 
-local rim={0,.44,.76,.93,.983,1}
-local tilt={0,.004,.014,.032,.105,.27}
-local rise={.146,.146,.143,.138,.119,.068}
+-- Keep the full outline inside the traced floor. The final three rings sample
+-- the opacity ramp in pool.dds. Vertex alpha also softens the stock VTF path.
+local rim={
+    {at=0,   lift=.030, tilt=0,    alpha=255},
+    {at=.44, lift=.029, tilt=.002, alpha=255},
+    {at=.76, lift=.024, tilt=.005, alpha=255},
+    {at=1,   lift=.018, tilt=.012, alpha=255, inset=1,  u=.82},
+    {at=1,   lift=.009, tilt=.029, alpha=160, inset=.5, u=.90},
+    {at=1,   lift=0,    tilt=.045, alpha=0,   inset=0,  u=.98}
+}
+local clearance=.028
 local function edge(p,steps)
     local wave={}
     local phase=(p.pos.x*.317+p.pos.y*.173+p.pos.z*.067)%6.2831853
     for j=1,steps do
         local a=(j-1)*6.2831853/steps
         local r=.864+.056*math.sin(3*a+phase)+.042*math.sin(5*a-phase*2)+.026*math.cos(9*a+phase)+.012*math.sin(13*a-phase)
-        wave[j]={dir=p.U*math.cos(a)+p.V*math.sin(a),scale=r}
+        local dir=p.U*math.cos(a)+p.V*math.sin(a)
+        local tangent=p.n:Cross(dir)
+        wave[j]={dir=dir,scale=r,x=dir.x,y=dir.y,z=dir.z,tx=tangent.x,ty=tangent.y,tz=tangent.z}
     end
     return wave
 end
-function R.PoolMesh(p,mat,cols)
+function R.PoolMesh(p,mat,cols,thickness)
     local n=#p.rr
     local steps=n*3
     local wave=p.rxEdge
-    if not wave then wave=edge(p,steps) p.rxEdge=wave end
-    local center=p.pos+p.n*rise[1]
+    if not wave or #wave~=steps or not wave[1].tx then wave=edge(p,steps) p.rxEdge=wave end
+    for j=0,steps-1 do
+        local w=wave[j+1]
+        local a=math.floor(j/3)+1
+        local f=(j%3)/3
+        w.radius=(p.rr[a]*(1-f)+p.rr[a%n+1]*f)*w.scale
+    end
+    local nx,ny,nz=p.n:Unpack()
+    local invAngle=steps/(4*math.pi)
+    local depth=math.min(1,p.r or 1)*math.min(1,.17+.63*(thickness or 1))
+    local center={pos=p.pos+p.n*(clearance+depth*rim[1].lift),nrm=p.n,u=cols[1].u,v=cols[1].v,alpha=255}
     local m=Mesh(mat)
     mesh.Begin(m,MATERIAL_TRIANGLES,steps*(2*#rim-3))
     local ok,err=pcall(function()
         local push,normal,uv,color,nextV=mesh.Position,mesh.Normal,mesh.TexCoord,mesh.Color,mesh.AdvanceVertex
-        local function emit(pos,nrm,u,v)
-            push(pos) normal(nrm) uv(0,u,v) color(255,255,255,255) nextV()
+        local function emit(t)
+            push(t.pos) normal(t.nrm) uv(0,t.u,t.v) color(255,255,255,t.alpha) nextV()
         end
-        local c=cols[1]
         local prev,cur={},{}
         for j=0,steps do
             local w=wave[j%steps+1]
             local a=math.floor(j/3)%n+1
             local b=a%n+1
             local f=(j%3)/3
-            local radius=(p.rr[a]*(1-f)+p.rr[b]*f)*w.scale
+            local radius=w.radius
+            -- Follow the local outline. The texture UVs encode thickness and age.
+            local diff=wave[(j+1)%steps+1].radius-wave[(j-1)%steps+1].radius
+            local turn=math.Clamp(diff*invAngle/math.max(radius,.01),-.85,.85)
+            local length=1/math.sqrt(1+turn*turn)
+            local x,y,z=(w.x-turn*w.tx)*length,(w.y-turn*w.ty)*length,(w.z-turn*w.tz)*length
             local slope=((p.hz[a] or 0)*(1-f)+(p.hz[b] or 0)*f)/math.max(p.ok[a]*(1-f)+p.ok[b]*f,.1)
             local d=w.dir
             local dv=.006*math.cos(j*6.2831853/steps)
+            -- Measure across the edge normal. A bounded width keeps the center
+            -- intact on droplets and avoids a broad halo on very large pools.
+            local width=math.min(.18,math.min(.10+.068*radius,1.10)/(math.max(radius,.01)*length))
+            local grade=math.Clamp(slope,-.08,.08)
             for k=2,#rim do
-                local t=cur[k] or {}
-                local r=radius*rim[k]
-                t.pos=p.pos+d*r+p.n*(rise[k]+slope*r)
-                t.nrm=(p.n+d*tilt[k]):GetNormalized()
-                t.u=cols[k].u
-                t.v=cols[k].v+dv*rim[k]
+                local band=rim[k]
+                local t=cur[k] or {alpha=band.alpha}
+                local fraction=band.at-width*(band.inset or 0)
+                local r=radius*fraction
+                t.pos=p.pos+d*r+p.n*(clearance+depth*band.lift+slope*r)
+                local bend=band.tilt-grade*fraction
+                local normal=t.nrm or Vector()
+                normal:SetUnpacked(nx+bend*x,ny+bend*y,nz+bend*z)
+                normal:Normalize()
+                t.nrm=normal
+                t.u=band.u or cols[k].u
+                t.v=cols[k].v+dv*fraction
                 cur[k]=t
             end
             if j>0 then
-                emit(center,p.n,c.u,c.v)
                 local a,b=prev[2],cur[2]
-                emit(a.pos,a.nrm,a.u,a.v) emit(b.pos,b.nrm,b.u,b.v)
+                emit(center) emit(a) emit(b)
                 for k=3,#rim do
                     local x,y=prev[k],cur[k]
-                    emit(a.pos,a.nrm,a.u,a.v) emit(x.pos,x.nrm,x.u,x.v) emit(y.pos,y.nrm,y.u,y.v)
-                    emit(a.pos,a.nrm,a.u,a.v) emit(y.pos,y.nrm,y.u,y.v) emit(b.pos,b.nrm,b.u,b.v)
+                    emit(a) emit(x) emit(y)
+                    emit(a) emit(y) emit(b)
                     a,b=x,y
                 end
             end
@@ -361,6 +394,9 @@ hook.Add("ShutDown","ghmpb_remix_cleanup",R.ClearGPU)
 local floorBank,wallBank
 local relief=CreateClientConVar("ghmpb_remix_relief","1",true,false,"Use local Remix replacement height and roughness maps to guide blood flow. Changes affect new impacts.",0,1)
 local coeff={}
+function R.PoolDrops()
+    return native and enabled()
+end
 function R.NativePool(p,now)
     if p.n.z<.7 or not enabled() or not start() then return false end
     if not p.rxId then nextId=nextId+1 p.rxId=nextId end
@@ -378,6 +414,11 @@ function R.NativePool(p,now)
     floorBank(p)
     local a,b,c,d=p.pos,p.U,p.V,p.n
     local wet=math.Clamp((p.wetUntil-now-dry*.12)/(dry*.4),0,1)
+    if wet>0 and wet<1 then
+        local radius=math.max(p.r or p.rT,.01)/G.MM_TO_UNITS
+        local depth=math.Clamp(p.vol/(math.pi*radius*radius*1.6),0,1)
+        wet=wet+wet*(1-wet)*(depth-.5)
+    end
     return native.Submit(p.rxId,FrameNumber(),now,a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z,d.x,d.y,d.z,
       p.vol,p.rT,p.oxy or .75,R.Type(p.btype),wet,p.rxX or 0,p.rxY or 0,0,p.rr,p.hz,p.ok,coeff,p.rxGrid,p.rxGridId or 0)
 end
@@ -450,8 +491,12 @@ end
 local function mobility()
     return math.Clamp(G.cv.runspeed:GetFloat()*G.cv.runs:GetFloat()/math.max(.3,G.cv.viscosity:GetFloat()),0,4)*5.5
 end
+function R.FlatRuns()
+    return wallReady() and native.FlatFilm
+end
 function R.WallStain(s,h,wetMul,pos,n,u,tr)
     if not wallReady() or (s.cell~=7 and math.min(s.hu,s.hv)<.09) or math.max(s.hu,s.hv)>42 then return end
+    if s.nz>.7 and not native.SlopeRuns then return end
     local depth=math.Clamp((h or .23)*(s.cell==7 and 2.25 or 1.2),s.cell==7 and .22 or .13,s.cell==7 and 1.06 or 1.8)
     local bank=wallBank(pos,n,u,tr)
     if bank then

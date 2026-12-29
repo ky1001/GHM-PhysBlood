@@ -79,32 +79,46 @@ float4 fetchFilm(float2 uv, float tx, bool cubic)
 }
 
 #if GHMPB_SURF_PASS == 2
-// 4-step luminance-clamped screen-space reflection over quarter-res FBBlur (prevents white-coat / bright-viewmodel glare blobs)
-float3 ssr6(PS_INPUT i, float3 P, float3 R, float rough, out float conf)
+float3 sceneReflection(PS_INPUT i, float3 P, float3 R, float rough, out float conf)
 {
-	float3 acc = 0;
-	float wsum = 0;
-	[loop] for (int k = 0; k < 4; k++)
-	{
-		float d = 12.0 * exp2(1.41 * k);
-		float dw = 0.35 + 0.42 * k;
-		float4 Q = float4(P + R * d, 1.0);
-		float4 c = float4(dot(Q, i.vp0), dot(Q, i.vp1), dot(Q, i.vp2), dot(Q, i.vp3));
-		if (c.w > 1.0)
-		{
-			float2 ruv = c.xy / c.w * float2(0.5, -0.5) + 0.5 + 0.5 * SC0.xy;
-			float2 e2 = min(ruv, 1.0 - ruv);
-			float ew = saturate(min(e2.x, e2.y) * 11.0);
-			float3 sLin = ghmpb_toLinear(tex2Dlod(AccT, float4(ruv, 0, 0)).rgb);
-			// Clamp bright foreground highlights (white coats / bright sky) so SSR never paints a milky grey-white blob!
-			float sLum = ghmpb_luma(sLin);
-			sLin *= min(1.0, 0.85 / max(sLum, 1e-4));
-			acc += sLin * ew * dw;
-			wsum += ew * dw;
-		}
-	}
-	conf = saturate(wsum / 3.92 * 1.15);
-	return wsum > 1e-3 ? acc / wsum : float3(0, 0, 0);
+    conf=0;
+    float3 src=float3(dot(float4(P,1),i.vp0),dot(float4(P,1),i.vp1),dot(float4(P,1),i.vp3));
+    float3 ray=float3(dot(R,i.vp0.xyz),dot(R,i.vp1.xyz),dot(R,i.vp3.xyz));
+    float t=1.6;
+    float prev=0;
+    float gap=-1;
+    [loop] for (int j=0;j<14;++j) {
+        float3 v=src+t*ray;
+        float2 uv=v.xy/max(v.z,.01)*float2(.5,-.5)+.5+.5*SC0.xy;
+        float2 edge=min(uv,1-uv);
+        float margin=min(edge.x,edge.y);
+        if (v.z<=1 || margin<=0) break;
+        float z=4000*tex2Dlod(AccT,float4(uv,0,0)).r;
+        float dz=z-v.z;
+        if (dz<=0 && gap>.12) {
+            float lo=prev, hi=t;
+            [unroll] for (int n=0;n<3;++n) {
+                float m=(lo+hi)*.5;
+                float3 w=src+m*ray;
+                float2 st=w.xy/w.z*float2(.5,-.5)+.5+.5*SC0.xy;
+                float delta=4000*tex2Dlod(AccT,float4(st,0,0)).r-w.z;
+                if(delta>0) lo=m;
+                else hi=m;
+            }
+            float3 hit=src+hi*ray;
+            float2 sampleUV=hit.xy/hit.z*float2(.5,-.5)+.5+.5*SC0.xy;
+            float depth=4000*tex2Dlod(AccT,float4(sampleUV,0,0)).r;
+            float bias=abs(hit.z-depth);
+            float tolerance=1.25+.022*hit.z+.032*hi;
+            conf=saturate(1-bias/tolerance)*saturate(min(min(sampleUV.x,sampleUV.y),1.-max(sampleUV.x,sampleUV.y))*15)*saturate(hi*.23);
+            float3 reflected=ghmpb_toLinear(tex2Dlod(FB,float4(sampleUV,0,0)).rgb);
+            return reflected;
+        }
+        prev=t;
+        gap=dz;
+        t=t*1.41+1.23;
+    }
+    return 0;
 }
 #endif
 
@@ -406,6 +420,8 @@ float4 main(PS_INPUT i) : COLOR
             float3 pigment = ghmpb_poolPigment(hw,s,f.oxy,q.cf);
             float3 layer = (1.0 - sp.Fr) * (EA * pigment * lerp(1.0,min(sp.dmul,1.0),.20));
             col = ghmpb_layeredPool(col,fbRefr,layer,0,hw,s,q.cf);
+            float absorb = smoothstep(.067,1.08,hw)*wet*(1.-q.cf);
+            col *= 1.-float3(.125,.35,.29)*absorb;
 		}
 #endif
 
@@ -490,7 +506,7 @@ float4 main(PS_INPUT i) : COLOR
 	float gel = smoothstep(0.55,0.95,cf);
     float fibrinBand = smoothstep(0.25,0.65,cf) * (1.-smoothstep(.82,.98,cf)) * wet;
     float shoulder = wet*(1.0-gel)*saturate(.6*meniscusMask + .45*(1.0-smoothstep(.15,1.4,hL)));
-    float3 fbS = ghmpb_toLinear(tex2Dlod(AccT, float4(suv, max(0.0, -N.x * 0.0), 0)).rgb);
+    float3 fbS = ghmpb_toLinear(SC0.z<0 ? tex2Dlod(FB,float4(suv,0,0)).rgb : tex2Dlod(AccT,float4(suv,0,0)).rgb);
 	// Do not treat ground pigment as a change in illumination.
         float3 incident = ghmpb_shIrradiance(Ng,SC15,SC16,SC17);
         float3 poolLight = incident / (.58 + .68*ghmpb_luma(incident));
@@ -617,13 +633,13 @@ float4 main(PS_INPUT i) : COLOR
 	float3 R = reflect(-V, N);
 	// Keep the full-resolution probe on smooth liquid. Large footprints,
 	// drying and agitated edges blend back toward the filtered probe.
-	float3 envC = ghmpb_probeEnv(P, R, max(.055,rough*(1.0-.33*frW)));
+	float3 envC = ghmpb_probeEnv(P, R, max(.055,rough*(1.0-.49*frW)));
 	envC *= ghmpb_pt(385.0, 0.0).w > 0.5 ? 1.0 : envOcc;
 	// Preserve dark shapes in a valid captured reflection. Diffuse sky fill
     // is a fallback for an unbuilt probe, not a floor on reflected radiance.
     float3 skyLight=max(0,ghmpb_shIrradiance(R,SC15,SC16,SC17))*k*GHMPB_INV_PI;
     float liveProbe = step(.5,ghmpb_pt(385.0,0.0).w);
-    envC = max(envC, skyLight * lerp(.68,.085+.42*frW,liveProbe));
+    envC = max(envC, skyLight * lerp(.43,.012+.012*frW,liveProbe));
 	// Clamp probe sky glare so looking down at a fresh pool outdoors stays rich crimson
 	float envLum = ghmpb_luma(envC);
 	envC *= min(1.0, 1.36 / max(envLum, 1e-4));
@@ -655,7 +671,7 @@ float4 main(PS_INPUT i) : COLOR
     float dome=.28+.64*saturate(dot(R,key));
     float3 bounce=min(poolLight,1.1)*(.14+.42*dome);
     float3 sky=max(bounce,upper*(.38+.53*facing));
-    envC=max(envC,sky*(redPool*frW*(1.-.42*rough)));
+    envC=max(envC,sky*(redPool*frW*(1.-.42*rough)*(.36-.32*liveProbe)));
     float contact = smoothstep(.012,.22,hL);
     float keyWide = pow(saturate(dot(R,key)),9.);
     float3 gleam = min(SC3.rgb,1.45) * (.034*keyWide + .054*lobe);
@@ -665,20 +681,30 @@ float4 main(PS_INPUT i) : COLOR
     spec += (crestLight + softKey*.155 + upper*(.003+.022*(1.-NoV))*facing) *
             (frW*rSEnv/(1.0+18*q.nvar));
 
-	float roughR = lerp(rough, 0.205, gel);
-	float3 Rr = reflect(-V, normalize(Ng + (N - Ng) * 0.76));
-	float reflConf;
-	float3 reflIn = ssr6(i, P, Rr, roughR, reflConf);
-	// Grazing-Fresnel SSR weight: looking straight down reflects cleanly at ~3% physical Fresnel instead of white veil!
-	float grazingF = pow(1.0 - NoV, 3.0);
-	reflConf *= saturate(1.0 - 0.97 * dot(Rr, Ng)) * lerp(0.60, 0.98, grazingF);
-	reflConf *= ghmpb_pt(385.0, 0.0).w > 0.5 ? 0.72 : 1.0;
-
-#if GHMPB_SHARP
-	float3 coatSpec = spec + envC * Fr + Fr * (reflIn * kS - envC) * reflConf;
-#else
-	float3 coatSpec = spec + envC * Fr + Fr * (reflIn - envC) * reflConf;
-#endif
+    float film=frW*contact*(1.-smoothstep(.17,.55,rough));
+    float3 coatSpec=spec;
+    float confidence=0;
+    float3 reflected=0;
+    [branch] if(SC0.z<0 && film>.045 && dot(R,Ng)>.035 && rSEnv>.001) {
+        reflected=sceneReflection(i,P+Ng*.095,R,rough,confidence);
+    }
+    confidence *= film * saturate(1.-rough*rough*3.1);
+    float clearReturn = max(confidence,liveProbe)*film;
+    float3 radiance=lerp(envC,reflected,confidence);
+    float lumRet=ghmpb_luma(radiance);
+    float3 illum=max(upper,0.015);
+    float contrast = smoothstep(.02,.85,lumRet/max(ghmpb_luma(illum),.065));
+    radiance *= lerp(1.,.51+1.93*contrast,clearReturn);
+    radiance = min(2.2,radiance);
+    float fresnelBoost=1.+film*(.36+.45*liveProbe+1.15*confidence)*smoothstep(.15,.80,1.-NoV);
+    float viewFall=1.-saturate(NoV);
+    float still = film*(1.-saturate(q.nvar*18.));
+    float3 returnLight = radiance * min(.68,Fr*fresnelBoost);
+    float3 ambientRay = ghmpb_shIrradiance(R,SC15,SC16,SC17)*GHMPB_INV_PI;
+    float angle = saturate(.35*viewFall+.65*viewFall*viewFall);
+    float3 reflectedSky = min(1.45,max(0,ambientRay)) * (.012+.14*angle);
+    float fill = still*(1.-confidence)*(1.-liveProbe)*saturate(9.*dot(R,Ng));
+    coatSpec+=max(returnLight,reflectedSky*fill*saturate(rSEnv));
 	// Soft physical highlight shoulder: preserves razor-sharp wet glints without ever blowing a pool out to solid white!
 	// Brighten only wet ridges oriented toward a local light.
     float wall=(1.-smoothstep(.15,.83,abs(Ng.z)))*saturate(frW*rSEnv);
@@ -690,7 +716,7 @@ float4 main(PS_INPUT i) : COLOR
     float brightest=max(coatSpec.r,max(coatSpec.g,coatSpec.b));
     // Break the uniform sheen of thin porous films. Leave pooled liquid
     // reflective and preserve the scene colour at the brightest glints.
-    coatSpec *= (.72+.74*saturate(brightest*8.0))/(1.0+1.68*brightest);
+    coatSpec *= (.83+.57*saturate(brightest*8.0))/(1.0+1.13*brightest);
     // Keep a soft sheen over porous, textured ground. Gloss returns
     // where fresh liquid overtops the nap or grains.
     float wordP=max(SC2.w,-brightest);
@@ -705,7 +731,8 @@ float4 main(PS_INPUT i) : COLOR
 
 	float3 col = ghmpb_toLinear(tex2Dlod(FB, float4(suv, 0.0, max(0.0, -coatSpec.x))).rgb);
 	float aSat = saturate(alive);
-	col = col + coatSpec * aSat;
+	float attenuation = saturate(aSat*Fr.x*fresnelBoost);
+    col = col * (1.-.69*clearReturn*attenuation) + coatSpec * aSat;
 	return float4(ghmpb_toSRGB(col), 1.0);
 #endif
 }

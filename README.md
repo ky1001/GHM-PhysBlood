@@ -1,8 +1,16 @@
 # GHM PhysBlood for Garry's Mod
 
-[Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3824094759) · [Downloads and checksums](https://github.com/ky1001/GHM-PhysBlood/releases/latest) · [2.1.17 changes](docs/CHANGES_2.1.17.md)
+[Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3824094759) · [Downloads and checksums](https://github.com/ky1001/GHM-PhysBlood/releases/latest) · [2.1.18 changes](docs/CHANGES_2.1.18.md)
 
 PhysBlood simulates flying drops, spreading pools, wet wall streaks, drying, footprints and blood on characters.
+
+## Changes in 2.1.18
+
+Wet pools now follow the depth of the liquid. The surface normals move with the flow, and thin edges blend into the ground. Standard GMod gets depth-tested screen reflections. RTX Remix gets a revised wet surface for pools, slopes and wall streaks. FLESH and PHYSblood share wound and runoff events to reduce duplicate effects.
+
+Regular GMod includes all 41 shaders. For GMod RTX, close the game and replace the Remix DLL and material folder together using the 2.1.18 RTX Remix ZIP. The droplet accelerator remains optional.
+
+Run ghmpb_shader_check in regular GMod or ghmpb_remix_info in RTX. If the extra depth pass costs too much, use ghmpb_wet_ssr 0. For flickering reflections, try ghmpb_reflect_probes 0.
 
 ## Which files do I need?
 
@@ -10,16 +18,16 @@ PhysBlood simulates flying drops, spreading pools, wet wall streaks, drying, foo
 |---|---|
 | Regular Garry's Mod | Subscribe on Steam. All 41 shaders and the Lua droplet solver are included. |
 | GMod RTX with compatibility rendering | Use the same addon. Automatic mode detects supported Remix clients. |
-| GMod RTX with GPU pools, wet wall flow and airborne mist | Install the addon and **GHM_PhysBlood_RTX_Remix_x64_2.1.17.zip**. |
-| Optional faster droplet calculations on Windows x64 | **GHM_PhysBlood_Droplets_x64_2.1.17.zip** works independently of the Remix renderer. |
-| Manual repair of loose shader files | **GHM_PhysBlood_Shaders_2.1.17.zip** contains the matching `ghmpbc22_` shaders. |
+| GMod RTX with GPU pools, wet wall flow and airborne mist | Install the addon and **GHM_PhysBlood_RTX_Remix_x64_2.1.18.zip**. |
+| Optional faster droplet calculations on Windows x64 | **GHM_PhysBlood_Droplets_x64_2.1.18.zip** works independently of the Remix renderer. |
+| Manual repair of loose shader files | **GHM_PhysBlood_Shaders_2.1.18.zip** contains the matching `ghmpbc23_` shaders. |
 
 Steam carries all gameplay assets. The GitHub source archives alone cannot run the addon. If Workshop is disabled in your RTX client, use `gmad` to extract your subscribed GMA to `garrysmod/addons/ghm_physblood` in that client. Keep only one copy active.
 
 ## Enable RTX Remix
 
 1. Start with a working Windows x64 GMod RTX installation. Close the game and back up any previous PHYSblood Remix files.
-2. Extract the **RTX Remix** ZIP. Merge `garrysmod` and `rtx-remix` into the game root. You should have `garrysmod/lua/bin/gmcl_ghmpb_remix_win64.dll` and `rtx-remix/mods/ghm_physblood/mod.usda` with six DDS files.
+2. Extract the **RTX Remix** ZIP. Merge `garrysmod` and `rtx-remix` into the game root. You should have `garrysmod/lua/bin/gmcl_ghmpb_remix_win64.dll` and `rtx-remix/mods/ghm_physblood/mod.usda` with ten DDS files.
 3. Enable ray tracing in your RTX client. On a Sandbox map run `ghmpb_remix_info`. Look for `active true`, `D3D11 CS5` and increasing draw counts with a pool in view.
 
 The console message about the Lua droplet solver is normal without the separate accelerator. Compatibility mode keeps growing pools and stains available if the GPU module is absent. See [settings and limits](native/remix/INSTALL.txt) for surface support, hardware requirements and removal. The companion leaves global RTX settings alone.
@@ -27,7 +35,7 @@ The console message about the Lua droplet solver is normal without the separate 
 ## Troubleshooting
 
 - Run `ghmpb_menu` and open **Quality** to check your renderer. Changing renderers clears existing blood.
-- Run `ghmpb_shader_check` for regular GMod. The matching pack has 41 files under `ghmpbc22_`.
+- Run `ghmpb_shader_check` for regular GMod. The matching pack has 41 files under `ghmpbc23_`.
 - If player blood looks wrong, run `ghmpb_player_check` and include the output and model name in your report.
 - This release has no 32-bit module. Leave any quarantined files in quarantine. The built-in Lua solver works without a native module.
 

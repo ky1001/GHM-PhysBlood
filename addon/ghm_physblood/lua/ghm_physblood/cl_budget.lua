@@ -155,13 +155,22 @@ function B.ModelSpent(sec)
     if batchFrame~=FrameNumber() then batchFrame,spent=FrameNumber(),0 end
     spent=spent+sec
 end
+G.JointStats = G.JointStats or {warm=0, deferred=0, bakes=0, dentless=0, peakBake=0}
+function B.WarmAllowed()
+    local m=GHMFL and GHMFL.Model
+    return (batchFrame~=FrameNumber() or spent<.00075) and not (m and m.job)
+end
+function B.WarmSpent(start)
+    G.JointStats.warm=G.JointStats.warm+1
+    B.ModelSpent(SysTime()-start)
+end
 function B.MayCreateNow()
 	local f = FrameNumber()
 	if f ~= crF then crF, crN, crMs = f, 0, 0 end
 	if crN==0 then return true end
 	local model = GHMFL and GHMFL.Model
 	local busy = (model and model.job) or RealFrameTime()>.025
-	return crMs < (busy and math.min(B.CREATE_MS,2.0) or B.CREATE_MS)
+	return crMs < (busy and math.min(B.CREATE_MS,1.35) or math.min(B.CREATE_MS,3.0)) and (batchFrame~=f or spent<.0035)
 end
 function B.NoteCreated(ms)
 	local f = FrameNumber()
